@@ -33,8 +33,17 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Upload iOS App
+      - name: Package IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Debug-iphoneos/BLEPhoneBridge.app build/Payload/
+          cd build
+          zip -r BLEPhoneBridge.ipa Payload
+
+      - name: Upload iOS IPA
         uses: actions/upload-artifact@v4
         with:
           name: BLE-Phone-Bridge-iOS
-          path: build/DerivedData/Build/Products/Debug-iphoneos/
+          path: build/BLEPhoneBridge.ipa
+
+      
