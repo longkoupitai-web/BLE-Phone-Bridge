@@ -1,3 +1,4 @@
+
 import SwiftUI
 import CoreBluetooth
 
@@ -92,10 +93,15 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         status = "通信通道已准备好"
     }
 
-    func sendOK() {
+    func sendMessage(_ message: String) {
         guard let peripheral,
               let characteristic = messageCharacteristic else {
             status = "尚未准备好，请等待连接"
+            return
+        }
+
+        guard !message.isEmpty else {
+            status = "请先输入要发送的文字"
             return
         }
 
@@ -105,7 +111,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             return
         }
 
-        let data = Data("OK".utf8)
+        let data = Data(message.utf8)
 
         let writeType: CBCharacteristicWriteType =
             characteristic.properties.contains(.write)
@@ -118,7 +124,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             type: writeType
         )
 
-        status = "已发送 OK，等待 ACK"
+        status = "已发送消息，等待 ACK"
     }
 
     func peripheral(
@@ -160,6 +166,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
 struct ContentView: View {
     @StateObject private var ble = BLEManager()
+    @State private var messageText = ""
 
     var body: some View {
         VStack(spacing: 24) {
@@ -174,8 +181,12 @@ struct ContentView: View {
             Text(ble.isConnected ? "设备已连接" : "等待设备连接")
                 .foregroundColor(ble.isConnected ? .green : .secondary)
 
-            Button("发送 OK") {
-                ble.sendOK()
+            TextField("请输入要发送的文字", text: $messageText)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal)
+
+            Button("发送消息") {
+                ble.sendMessage(messageText)
             }
             .font(.title2)
             .padding()
@@ -183,7 +194,7 @@ struct ContentView: View {
             .background(Color.blue)
             .foregroundColor(.white)
             .clipShape(RoundedRectangle(cornerRadius: 12))
-            .disabled(!ble.isConnected)
+            .disabled(!ble.isConnected || messageText.isEmpty)
 
             Text("收到的信息：\(ble.receivedMessage)")
                 .font(.title3)
