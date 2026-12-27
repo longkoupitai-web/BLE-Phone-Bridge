@@ -1,5 +1,27 @@
 
 workflows:
+  # Android 构建
+  android-ble-bridge:
+    name: BLE Phone Bridge Android
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+
+    environment:
+      java: 17
+
+    scripts:
+      - name: 设置 Android SDK 路径
+        script: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
+
+      - name: 构建 Android APK
+        script: |
+          gradle -p android assembleDebug
+
+    artifacts:
+      - android/app/build/outputs/apk/debug/app-debug.apk
+
+  # iOS 构建
   ios-ble-bridge:
     name: BLE Phone Bridge iOS
     max_build_duration: 60
@@ -9,15 +31,15 @@ workflows:
       xcode: latest
 
     scripts:
-      - name: Install XcodeGen
+      - name: 安装 XcodeGen
         script: |
           brew install xcodegen
 
-      - name: Generate Xcode project
+      - name: 生成 Xcode 项目
         script: |
           xcodegen generate
 
-      - name: Build iOS App
+      - name: 构建 iOS App
         script: |
           xcodebuild \
             -project BLEPhoneBridge.xcodeproj \
@@ -29,7 +51,7 @@ workflows:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Package IPA
+      - name: 打包 IPA
         script: |
           mkdir -p build/Payload
           cp -R build/DerivedData/Build/Products/Debug-iphoneos/BLEPhoneBridge.app build/Payload/
