@@ -18,7 +18,9 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "用于与附近的安卓手机进行蓝牙离线通信"
     info:
+      path: Sources/Info.plist
       properties:
+        NSBluetoothAlwaysUsageDescription: "用于与附近的安卓手机进行蓝牙离线通信"
         CFBundleURLTypes:
           - CFBundleURLName: com.example.BLEPhoneBridge
             CFBundleURLSchemes:
