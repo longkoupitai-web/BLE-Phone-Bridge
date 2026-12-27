@@ -290,18 +290,26 @@ class MainActivity : Activity() {
                     statusText.text = "已收到 iPhone 消息"
                 }
 
-                if (message == "OK" && subscribed) {
-                    sendACK(device, characteristic)
+                if (subscribed) {
+                    sendReceipt(device, characteristic, message)
+                } else {
+                    runOnUiThread {
+                        statusText.text =
+                            "消息已收到，但 iPhone 尚未开启回传订阅"
+                    }
                 }
             }
         }
     }
 
-    private fun sendACK(
+    private fun sendReceipt(
         device: BluetoothDevice,
-        characteristic: BluetoothGattCharacteristic
+        characteristic: BluetoothGattCharacteristic,
+        message: String
     ) {
-        characteristic.value = "ACK".toByteArray(Charsets.UTF_8)
+        val receipt = "RECEIVED|$message"
+
+        characteristic.value = receipt.toByteArray(Charsets.UTF_8)
 
         if (Build.VERSION.SDK_INT >= 33) {
             gattServer?.notifyCharacteristicChanged(
@@ -319,7 +327,7 @@ class MainActivity : Activity() {
         }
 
         runOnUiThread {
-            statusText.text = "已收到 OK，正在回传 ACK"
+            statusText.text = "已回传接收确认：$message"
         }
     }
 
