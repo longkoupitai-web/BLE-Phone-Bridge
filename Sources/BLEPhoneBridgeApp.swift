@@ -10,10 +10,13 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var status = "等待蓝牙启动"
     @Published var receivedMessage = ""
     @Published var isConnected = false
+    @Published var isReady = false
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var messageCharacteristic: CBCharacteristic?
+
+    private var pendingShortcutMessage: String?
 
     override init() {
         super.init()
@@ -90,12 +93,20 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             peripheral.setNotifyValue(true, for: characteristic)
         }
 
+        isReady = true
         status = "通信通道已准备好"
+
+        // 如果快捷指令提前传入了消息，现在自动发送
+        if let message = pendingShortcutMessage {
+            pendingShortcutMessage = nil
+            sendMessage(message)
+        }
     }
 
     func sendMessage(_ message: String) {
         guard let peripheral,
-              let characteristic = messageCharacteristic else {
+              let characteristic = messageCharacteristic,
+              isReady else {
             status = "尚未准备好，请等待连接"
             return
         }
@@ -127,6 +138,39 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         status = "已发送消息，等待 ACK"
     }
 
+    // 接收快捷指令传入的消息
+    func receiveShortcutMessage(_ message: String) {
+        guard !message.isEmpty else {
+            status = "快捷指令没有提供消息内容"
+            return
+        }
+
+        if isReady {
+            sendMessage(message)
+        } else {
+            pendingShortcutMessage = message
+            status = "已收到快捷指令消息，等待蓝牙连接"
+        }
+    }
+
+    // 识别 blephonebridge://send?text=消息
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "blephonebridge",
+              url.host?.lowercased() == "send",
+              let components = URLComponents(
+                url: url,
+                resolvingAgainstBaseURL: false
+              ),
+              let message = components.queryItems?.first(where: {
+                  $0.name == "text"
+              })?.value else {
+            status = "无法识别快捷指令地址"
+            return
+        }
+
+        receiveShortcutMessage(message)
+    }
+
     func peripheral(
         _ peripheral: CBPeripheral,
         didUpdateValueFor characteristic: CBCharacteristic,
@@ -150,6 +194,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         error: Error?
     ) {
         isConnected = false
+        isReady = false
         status = "连接失败，请重试"
     }
 
@@ -159,6 +204,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         error: Error?
     ) {
         isConnected = false
+        isReady = false
         messageCharacteristic = nil
         status = "连接已断开"
     }
@@ -194,7 +240,7 @@ struct ContentView: View {
             .background(Color.blue)
             .foregroundColor(.white)
             .clipShape(RoundedRectangle(cornerRadius: 12))
-            .disabled(!ble.isConnected || messageText.isEmpty)
+            .disabled(!ble.isReady || messageText.isEmpty)
 
             Text("收到的信息：\(ble.receivedMessage)")
                 .font(.title3)
@@ -202,6 +248,9 @@ struct ContentView: View {
             Spacer()
         }
         .padding()
+        .onOpenURL { url in
+            ble.handleIncomingURL(url)
+        }
     }
 }
 
