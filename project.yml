@@ -17,3 +17,9 @@ targets:
         SWIFT_VERSION: "5.0"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "用于与附近的安卓手机进行蓝牙离线通信"
+    info:
+      properties:
+        CFBundleURLTypes:
+          - CFBundleURLName: com.example.BLEPhoneBridge
+            CFBundleURLSchemes:
+              - blephonebridge
