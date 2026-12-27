@@ -37,4 +37,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: BLE-Phone-Bridge-iOS
-          path: build/DerivedData/Build/Products/Debug-iphoneos/BLEPhoneBridge.app
+          path: build/DerivedData/Build/Products/Debug-iphoneos/
