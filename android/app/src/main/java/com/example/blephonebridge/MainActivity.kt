@@ -18,6 +18,8 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import rikka.shizuku.Shizuku
+import java.util.ArrayDeque
+import java.util.Locale
 import java.util.UUID
 
 class MainActivity : Activity() {
@@ -43,9 +45,14 @@ class MainActivity : Activity() {
     private var connectedDevice: BluetoothDevice? = null
     private var subscribed = false
 
+    // BLE 回传队列：每次只发送一个 Indication
+    private val outgoingQueue = ArrayDeque<ByteArray>()
+    private var indicationInFlight = false
+
     // Shizuku 特权服务
     private var shizukuService: IShizukuService? = null
     private var userServiceBound = false
+    private var debugRequestActive = false
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -57,7 +64,6 @@ class MainActivity : Activity() {
             .processNameSuffix("bridge")
     }
 
-    // Shizuku 特权服务连接回调
     private val userServiceConnection =
         object : ServiceConnection {
 
@@ -65,44 +71,40 @@ class MainActivity : Activity() {
                 name: ComponentName?,
                 service: IBinder?
             ) {
-                val remote =
-                    IShizukuService.Stub.asInterface(service)
+                val remote = IShizukuService.Stub.asInterface(service)
 
                 if (remote == null) {
                     shizukuService = null
                     userServiceBound = false
-                    shizukuText.text =
-                        "特权服务连接失败：返回空接口"
+                    shizukuText.text = "特权服务连接失败：返回空接口"
+                    finishDebugResult("特权服务连接失败：返回空接口")
                     return
                 }
 
                 shizukuService = remote
                 userServiceBound = true
-
                 readServiceIdentity(remote)
             }
 
-            override fun onServiceDisconnected(
-                name: ComponentName?
-            ) {
+            override fun onServiceDisconnected(name: ComponentName?) {
                 shizukuService = null
                 userServiceBound = false
-                shizukuText.text =
-                    "Shizuku 特权服务已断开"
+                shizukuText.text = "Shizuku 特权服务已断开"
+                finishDebugResult("Shizuku 特权服务已断开")
             }
 
             override fun onBindingDied(name: ComponentName?) {
                 shizukuService = null
                 userServiceBound = false
-                shizukuText.text =
-                    "Shizuku 服务绑定已失效"
+                shizukuText.text = "Shizuku 服务绑定已失效"
+                finishDebugResult("Shizuku 服务绑定已失效")
             }
 
             override fun onNullBinding(name: ComponentName?) {
                 shizukuService = null
                 userServiceBound = false
-                shizukuText.text =
-                    "Shizuku 返回了空服务"
+                shizukuText.text = "Shizuku 返回了空服务"
+                finishDebugResult("Shizuku 返回了空服务")
             }
         }
 
@@ -118,6 +120,7 @@ class MainActivity : Activity() {
                 shizukuService = null
                 userServiceBound = false
             }
+            finishDebugResult("Shizuku 服务已断开")
         }
 
     private val permissionResultListener =
@@ -126,8 +129,7 @@ class MainActivity : Activity() {
 
             if (requestCode == shizukuRequestCode) {
                 runOnUiThread {
-                    if (grantResult ==
-                        PackageManager.PERMISSION_GRANTED) {
+                    if (grantResult == PackageManager.PERMISSION_GRANTED) {
                         shizukuText.text = "Shizuku 授权成功"
                         updateShizukuStatus()
                     } else {
@@ -148,7 +150,7 @@ class MainActivity : Activity() {
 
         statusText = TextView(this).apply {
             textSize = 18f
-            text = "等待启动"
+            text = "正在启动 BLE"
         }
 
         messageText = TextView(this).apply {
@@ -175,49 +177,31 @@ class MainActivity : Activity() {
             }
         }
 
-        val testButton = Button(this).apply {
-            text = "连接并测试特权服务"
-            setOnClickListener {
-                startUserServiceTest()
-            }
-        }
-
-        val startButton = Button(this).apply {
-            text = "启动蓝牙接收"
-            setOnClickListener {
-                checkPermissionsAndStart()
-            }
-        }
-
+        // 三星端不再显示“连接并测试特权服务”和“启动蓝牙接收”
+        // 特权服务测试改由 iPhone 端按钮发起
         layout.addView(statusText)
         layout.addView(messageText)
         layout.addView(shizukuText)
         layout.addView(shizukuButton)
         layout.addView(refreshButton)
-        layout.addView(testButton)
-        layout.addView(startButton)
 
         setContentView(layout)
 
-        Shizuku.addBinderReceivedListenerSticky(
-            binderReceivedListener
-        )
+        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
-        Shizuku.addRequestPermissionResultListener(
-            permissionResultListener
-        )
+        Shizuku.addRequestPermissionResultListener(permissionResultListener)
 
         updateShizukuStatus()
+
+        // 保留自动启动：打开 App 后自动开启 BLE 服务
         checkPermissionsAndStart()
     }
 
-    // 检测 Shizuku 状态
     private fun updateShizukuStatus() {
         runOnUiThread {
             try {
                 if (!Shizuku.pingBinder()) {
-                    shizukuText.text =
-                        "Shizuku 未运行或尚未连接"
+                    shizukuText.text = "Shizuku 未运行或尚未连接"
                     return@runOnUiThread
                 }
 
@@ -229,7 +213,6 @@ class MainActivity : Activity() {
                 }
 
                 val uid = Shizuku.getUid()
-
                 val identity = when (uid) {
                     0 -> "Root（UID 0）"
                     2000 -> "ADB Shell（UID 2000）"
@@ -240,18 +223,15 @@ class MainActivity : Activity() {
                     "Shizuku 已连接\n授权成功\n运行身份：$identity"
 
             } catch (e: Exception) {
-                shizukuText.text =
-                    "Shizuku 检测失败：${e.message}"
+                shizukuText.text = "Shizuku 检测失败：${e.message}"
             }
         }
     }
 
-    // 申请 Shizuku 授权
     private fun requestShizukuPermission() {
         try {
             if (!Shizuku.pingBinder()) {
-                shizukuText.text =
-                    "Shizuku 未运行，请先启动 Shizuku"
+                shizukuText.text = "Shizuku 未运行，请先启动 Shizuku"
                 return
             }
 
@@ -262,22 +242,16 @@ class MainActivity : Activity() {
             }
 
             Shizuku.requestPermission(shizukuRequestCode)
-
-            shizukuText.text =
-                "已发送授权请求，请在 Shizuku 窗口中确认"
+            shizukuText.text = "已发送授权请求，请在 Shizuku 窗口中确认"
 
         } catch (e: Exception) {
-            shizukuText.text =
-                "申请授权失败：${e.message}"
+            shizukuText.text = "申请授权失败：${e.message}"
         }
     }
 
-    // 读取特权服务真实运行身份
-    private fun readServiceIdentity(
-        remote: IShizukuService
-    ) {
-        shizukuText.text =
-            "特权服务已连接，正在读取身份……"
+    // 读取特权服务身份和系统检测信息
+    private fun readServiceIdentity(remote: IShizukuService) {
+        shizukuText.text = "特权服务已连接，正在读取检测信息……"
 
         Thread {
             val result = try {
@@ -290,42 +264,60 @@ class MainActivity : Activity() {
 
             runOnUiThread {
                 if (shizukuService === remote) {
-                    shizukuText.text =
-                        "Shizuku 特权服务测试结果：\n$result"
+                    shizukuText.text = "Shizuku 特权服务测试结果：\n$result"
                 }
+            }
+
+            if (debugRequestActive) {
+                finishDebugResult(result)
             }
         }.start()
     }
 
-    // 启动或重新测试 Shizuku UserService
-    private fun startUserServiceTest() {
+    // 由 iPhone 发起 Shizuku 测试
+    private fun runShizukuTestFromIPhone() {
+        if (debugRequestActive) {
+            sendDebugResult("已有一项特权服务测试正在进行，请稍候。")
+            return
+        }
+
+        debugRequestActive = true
+
+        if (!Shizuku.pingBinder()) {
+            finishDebugResult(
+                "Shizuku 未运行或尚未连接。\n请先在三星手机上启动 Shizuku。"
+            )
+            return
+        }
+
+        if (Shizuku.checkSelfPermission() !=
+            PackageManager.PERMISSION_GRANTED) {
+            finishDebugResult(
+                "Shizuku 正在运行，但 BLE Phone Bridge 尚未获得授权。\n" +
+                    "请在三星端点击“申请 Shizuku 授权”并确认。"
+            )
+            return
+        }
+
+        val currentService = shizukuService
+
+        if (currentService != null) {
+            readServiceIdentity(currentService)
+            return
+        }
+
+        if (userServiceBound) {
+            sendDebugText("正在等待 Shizuku 特权服务连接……")
+            return
+        }
+
+        runOnUiThread {
+            shizukuText.text = "正在由 iPhone 请求启动特权服务……"
+        }
+
         try {
-            if (!Shizuku.pingBinder()) {
-                shizukuText.text = "Shizuku 尚未运行"
-                return
-            }
-
-            if (Shizuku.checkSelfPermission() !=
-                PackageManager.PERMISSION_GRANTED) {
-                shizukuText.text = "请先申请 Shizuku 授权"
-                return
-            }
-
-            val currentService = shizukuService
-
-            if (currentService != null) {
-                readServiceIdentity(currentService)
-                return
-            }
-
-            if (userServiceBound) {
-                shizukuText.text =
-                    "正在等待特权服务连接，请稍候……"
-                return
-            }
-
-            shizukuText.text =
-                "正在启动 Shizuku 特权服务……"
+            sendDebugText("Shizuku 已运行，授权检查通过。")
+            sendDebugText("正在启动 Shizuku UserService……")
 
             Shizuku.bindUserService(
                 userServiceArgs,
@@ -336,9 +328,63 @@ class MainActivity : Activity() {
 
         } catch (e: Exception) {
             userServiceBound = false
-            shizukuText.text =
+            finishDebugResult(
                 "启动特权服务失败：${e.javaClass.simpleName}\n${e.message}"
+            )
         }
+    }
+
+    // 把完整检测结果通过 BLE 分段回传
+    private fun finishDebugResult(result: String) {
+        if (!debugRequestActive) return
+
+        debugRequestActive = false
+
+        runOnUiThread {
+            shizukuText.text = "特权服务测试结果：\n$result"
+        }
+
+        sendDebugResult(result)
+    }
+
+    private fun sendDebugText(text: String) {
+        // 中间过程提示也作为完整调试信息的一部分
+        sendDebugResult(text)
+    }
+
+    private fun sendDebugResult(text: String) {
+        val device = connectedDevice
+        if (!subscribed || device == null) return
+
+        enqueueBlePayload("DEBUG_BEGIN".toByteArray(Charsets.UTF_8))
+
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val chunkSize = 15
+        var sequence = 0
+        var offset = 0
+
+        while (offset < bytes.size && sequence <= 999) {
+            val end = minOf(offset + chunkSize, bytes.size)
+            val header = String.format(
+                Locale.US,
+                "D%03d:",
+                sequence
+            ).toByteArray(Charsets.US_ASCII)
+
+            val packet = header + bytes.copyOfRange(offset, end)
+            enqueueBlePayload(packet)
+
+            offset = end
+            sequence++
+        }
+
+        if (offset < bytes.size) {
+            enqueueBlePayload(
+                "调试信息过长，后续内容未发送".toByteArray(Charsets.UTF_8)
+            )
+        }
+
+        enqueueBlePayload("DEBUG_END".toByteArray(Charsets.UTF_8))
     }
 
     // 检查蓝牙权限
@@ -351,15 +397,11 @@ class MainActivity : Activity() {
             )
 
             val missing = permissions.filter {
-                checkSelfPermission(it) !=
-                    PackageManager.PERMISSION_GRANTED
+                checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
             }
 
             if (missing.isNotEmpty()) {
-                requestPermissions(
-                    missing.toTypedArray(),
-                    100
-                )
+                requestPermissions(missing.toTypedArray(), 100)
                 return
             }
         }
@@ -372,11 +414,7 @@ class MainActivity : Activity() {
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
-        super.onRequestPermissionsResult(
-            requestCode,
-            permissions,
-            grantResults
-        )
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
 
         if (requestCode == 100 &&
             grantResults.isNotEmpty() &&
@@ -389,11 +427,9 @@ class MainActivity : Activity() {
         }
     }
 
-    // 启动 BLE 服务
+    // 启动 BLE GATT 服务
     private fun startBLE() {
-        val manager = getSystemService(BLUETOOTH_SERVICE)
-            as BluetoothManager
-
+        val manager = getSystemService(BLUETOOTH_SERVICE) as BluetoothManager
         val adapter = manager.adapter
 
         if (adapter == null || !adapter.isEnabled) {
@@ -439,23 +475,17 @@ class MainActivity : Activity() {
 
         characteristic = dataCharacteristic
         service.addCharacteristic(dataCharacteristic)
-
         server.addService(service)
 
         statusText.text = "正在启动 BLE 服务"
     }
 
-    // 开启 BLE 广播
     private fun startAdvertising() {
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(
-                AdvertiseSettings.ADVERTISE_MODE_BALANCED
-            )
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
             .setConnectable(true)
             .setTimeout(0)
-            .setTxPowerLevel(
-                AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM
-            )
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .build()
 
         val data = AdvertiseData.Builder()
@@ -463,179 +493,206 @@ class MainActivity : Activity() {
             .addServiceUuid(ParcelUuid(serviceUUID))
             .build()
 
-        advertiser?.startAdvertising(
-            settings,
-            data,
-            advertiseCallback
-        )
+        advertiser?.startAdvertising(settings, data, advertiseCallback)
     }
 
-    private val advertiseCallback =
-        object : AdvertiseCallback() {
+    private val advertiseCallback = object : AdvertiseCallback() {
 
-            override fun onStartSuccess(
-                settingsInEffect: AdvertiseSettings?
-            ) {
-                runOnUiThread {
-                    statusText.text =
-                        "BLE 广播已开启，等待 iPhone 连接"
-                }
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            runOnUiThread {
+                statusText.text = "BLE 广播已开启，等待 iPhone 连接"
             }
+        }
 
-            override fun onStartFailure(errorCode: Int) {
+        override fun onStartFailure(errorCode: Int) {
+            runOnUiThread {
+                statusText.text = "广播启动失败：$errorCode"
+            }
+        }
+    }
+
+    private val gattCallback = object : BluetoothGattServerCallback() {
+
+        override fun onServiceAdded(
+            status: Int,
+            service: BluetoothGattService
+        ) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                runOnUiThread { startAdvertising() }
+            } else {
                 runOnUiThread {
-                    statusText.text =
-                        "广播启动失败：$errorCode"
+                    statusText.text = "GATT 服务添加失败"
                 }
             }
         }
 
-    // BLE GATT 回调
-    private val gattCallback =
-        object : BluetoothGattServerCallback() {
+        override fun onConnectionStateChange(
+            device: BluetoothDevice,
+            status: Int,
+            newState: Int
+        ) {
+            runOnUiThread {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    connectedDevice = device
+                    statusText.text = "iPhone 已连接"
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    connectedDevice = null
+                    subscribed = false
 
-            override fun onServiceAdded(
-                status: Int,
-                service: BluetoothGattService
-            ) {
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    runOnUiThread {
-                        startAdvertising()
+                    synchronized(outgoingQueue) {
+                        outgoingQueue.clear()
+                        indicationInFlight = false
                     }
-                } else {
-                    runOnUiThread {
-                        statusText.text =
-                            "GATT 服务添加失败"
-                    }
+
+                    statusText.text = "连接断开，等待重新连接"
                 }
             }
+        }
 
-            override fun onConnectionStateChange(
-                device: BluetoothDevice,
-                status: Int,
-                newState: Int
-            ) {
+        override fun onDescriptorWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            descriptor: BluetoothGattDescriptor,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray
+        ) {
+            if (descriptor.uuid == cccdUUID) {
+                subscribed = value.contentEquals(
+                    BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                )
+            }
+
+            if (responseNeeded) {
+                gattServer?.sendResponse(
+                    device,
+                    requestId,
+                    BluetoothGatt.GATT_SUCCESS,
+                    0,
+                    null
+                )
+            }
+        }
+
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray
+        ) {
+            if (responseNeeded) {
+                gattServer?.sendResponse(
+                    device,
+                    requestId,
+                    BluetoothGatt.GATT_SUCCESS,
+                    0,
+                    null
+                )
+            }
+
+            if (characteristic.uuid != characteristicUUID) return
+
+            val message = String(value, Charsets.UTF_8)
+
+            runOnUiThread {
+                messageText.text = "收到的信息：$message"
+                statusText.text = "已收到 iPhone 消息"
+            }
+
+            if (!subscribed) {
                 runOnUiThread {
-                    if (newState ==
-                        BluetoothProfile.STATE_CONNECTED) {
-                        connectedDevice = device
-                        statusText.text = "iPhone 已连接"
-
-                    } else if (newState ==
-                        BluetoothProfile.STATE_DISCONNECTED) {
-                        connectedDevice = null
-                        subscribed = false
-                        statusText.text =
-                            "连接断开，等待重新连接"
-                    }
+                    statusText.text = "消息已收到，但 iPhone 尚未开启回传订阅"
                 }
+                return
             }
 
-            override fun onDescriptorWriteRequest(
-                device: BluetoothDevice,
-                requestId: Int,
-                descriptor: BluetoothGattDescriptor,
-                preparedWrite: Boolean,
-                responseNeeded: Boolean,
-                offset: Int,
-                value: ByteArray
-            ) {
-                if (descriptor.uuid == cccdUUID) {
-                    subscribed =
-                        value.contentEquals(
-                            BluetoothGattDescriptor
-                                .ENABLE_INDICATION_VALUE
-                        )
-                }
-
-                if (responseNeeded) {
-                    gattServer?.sendResponse(
-                        device,
-                        requestId,
-                        BluetoothGatt.GATT_SUCCESS,
-                        0,
-                        null
-                    )
-                }
-            }
-
-            override fun onCharacteristicWriteRequest(
-                device: BluetoothDevice,
-                requestId: Int,
-                characteristic: BluetoothGattCharacteristic,
-                preparedWrite: Boolean,
-                responseNeeded: Boolean,
-                offset: Int,
-                value: ByteArray
-            ) {
-                if (responseNeeded) {
-                    gattServer?.sendResponse(
-                        device,
-                        requestId,
-                        BluetoothGatt.GATT_SUCCESS,
-                        0,
-                        null
-                    )
-                }
-
-                if (characteristic.uuid ==
-                    characteristicUUID) {
-
-                    val message =
-                        String(value, Charsets.UTF_8)
-
-                    runOnUiThread {
-                        messageText.text =
-                            "收到的信息：$message"
-                        statusText.text =
-                            "已收到 iPhone 消息"
-                    }
-
-                    if (subscribed) {
-                        sendReceipt(
-                            device,
-                            characteristic,
-                            message
-                        )
-                    } else {
-                        runOnUiThread {
-                            statusText.text =
-                                "消息已收到，但 iPhone 尚未开启回传订阅"
-                        }
-                    }
-                }
+            // iPhone 请求测试特权服务
+            if (message == "DEBUG_SHIZUKU_TEST") {
+                sendReceipt(device, message)
+                runShizukuTestFromIPhone()
+            } else {
+                sendReceipt(device, message)
             }
         }
 
-    // 回传接收确认
-    private fun sendReceipt(
-        device: BluetoothDevice,
-        characteristic: BluetoothGattCharacteristic,
-        message: String
-    ) {
-        val receipt = "RECEIVED|$message"
+        // 每次 Indication 完成后，再发送队列中的下一段
+        override fun onNotificationSent(
+            device: BluetoothDevice,
+            status: Int
+        ) {
+            synchronized(outgoingQueue) {
+                indicationInFlight = false
+            }
 
-        characteristic.value =
-            receipt.toByteArray(Charsets.UTF_8)
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                runOnUiThread {
+                    statusText.text = "BLE 回传失败，状态码：$status"
+                }
+            }
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            gattServer?.notifyCharacteristicChanged(
-                device,
-                characteristic,
-                true
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            gattServer?.notifyCharacteristicChanged(
-                device,
-                characteristic,
-                true
-            )
+            drainBleQueue(device)
         }
+    }
+
+    private fun sendReceipt(device: BluetoothDevice, message: String) {
+        enqueueBlePayload(
+            "RECEIVED|$message".toByteArray(Charsets.UTF_8)
+        )
 
         runOnUiThread {
-            statusText.text =
-                "已回传接收确认：$message"
+            statusText.text = "已回传接收确认：$message"
+        }
+    }
+
+    // 将所有回传数据放入同一个队列，避免 Indication 冲突
+    private fun enqueueBlePayload(data: ByteArray) {
+        synchronized(outgoingQueue) {
+            outgoingQueue.addLast(data)
+        }
+
+        connectedDevice?.let { drainBleQueue(it) }
+    }
+
+    private fun drainBleQueue(device: BluetoothDevice) {
+        val next: ByteArray
+
+        synchronized(outgoingQueue) {
+            if (indicationInFlight || outgoingQueue.isEmpty()) return
+
+            next = outgoingQueue.removeFirst()
+            indicationInFlight = true
+        }
+
+        val currentCharacteristic = characteristic
+
+        if (currentCharacteristic == null || gattServer == null) {
+            synchronized(outgoingQueue) {
+                indicationInFlight = false
+            }
+            return
+        }
+
+        currentCharacteristic.value = next
+
+        @Suppress("DEPRECATION")
+        val accepted = gattServer?.notifyCharacteristicChanged(
+            device,
+            currentCharacteristic,
+            true
+        ) ?: false
+
+        if (!accepted) {
+            synchronized(outgoingQueue) {
+                indicationInFlight = false
+            }
+
+            runOnUiThread {
+                statusText.text = "BLE 回传请求未被系统接受"
+            }
         }
     }
 
@@ -653,12 +710,8 @@ class MainActivity : Activity() {
             userServiceBound = false
         }
 
-        Shizuku.removeBinderReceivedListener(
-            binderReceivedListener
-        )
-        Shizuku.removeBinderDeadListener(
-            binderDeadListener
-        )
+        Shizuku.removeBinderReceivedListener(binderReceivedListener)
+        Shizuku.removeBinderDeadListener(binderDeadListener)
         Shizuku.removeRequestPermissionResultListener(
             permissionResultListener
         )
