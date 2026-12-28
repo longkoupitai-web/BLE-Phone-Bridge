@@ -20,42 +20,44 @@ class ShizukuUserService : IShizukuService.Stub() {
             "身份读取失败：${e.message}"
         }
 
-        return identity + "\n\n" + getHotspotDiagnostics()
+        return identity + "\n\n" + getPermissionDiagnostics()
     }
 
-    // 精简检测热点相关系统命令
-    private fun getHotspotDiagnostics(): String {
+    // 检测热点权限和系统网络服务，不修改任何设置
+    private fun getPermissionDiagnostics(): String {
+        val command = """
+            echo '===== 热点权限 ====='
+            echo -n 'TETHER_PRIVILEGED: '
+            cmd package check-permission android.permission.TETHER_PRIVILEGED com.android.shell 0 2>&1
+
+            echo -n 'NETWORK_SETTINGS: '
+            cmd package check-permission android.permission.NETWORK_SETTINGS com.android.shell 0 2>&1
+
+            echo '===== Connectivity命令 ====='
+            cmd connectivity help 2>&1 | head -n 8
+
+            echo '===== Tethering服务状态 ====='
+            dumpsys tethering 2>&1 | head -n 12
+        """.trimIndent()
+
         return try {
-            val command = """
-                echo '===== Wi-Fi热点相关命令 ====='
-                cmd wifi help 2>&1 | grep -i -E 'hotspot|softap|tether|wifi-enabled|status' | head -n 12
-
-                echo '===== Tethering命令 ====='
-                cmd tethering help 2>&1 | head -n 18
-
-                echo '===== 相关系统服务 ====='
-                service list 2>&1 | grep -i -E 'wifi|tether|connectivity' | head -n 15
-            """.trimIndent()
-
-            val process = ProcessBuilder(
-                "sh", "-c", command
-            )
+            val process = ProcessBuilder("sh", "-c", command)
                 .redirectErrorStream(true)
                 .start()
+
+            if (!process.waitFor(12, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return "权限检测超时，请重新测试"
+            }
 
             val output = process.inputStream
                 .bufferedReader()
                 .use { it.readText() }
 
-            if (!process.waitFor(10, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                "热点命令检测超时"
-            } else {
-                "热点检测结果：\n" + output.take(2200)
-            }
+            "热点权限检测结果：\n" + output.take(1800)
 
         } catch (e: Exception) {
-            "热点检测失败：${e.javaClass.simpleName}\n${e.message}"
+            "权限检测失败：${e.javaClass.simpleName}\n${e.message}"
         }
     }
 
