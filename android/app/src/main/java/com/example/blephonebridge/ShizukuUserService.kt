@@ -1,7 +1,6 @@
 package com.example.blephonebridge
 
 import android.content.Context
-import android.net.TetheringManager
 import android.os.Process
 import android.system.Os
 import android.util.Log
