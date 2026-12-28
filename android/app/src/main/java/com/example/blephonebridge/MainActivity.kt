@@ -57,6 +57,7 @@ class MainActivity : Activity() {
             .processNameSuffix("bridge")
     }
 
+    // Shizuku 特权服务连接回调
     private val userServiceConnection =
         object : ServiceConnection {
 
@@ -68,45 +69,40 @@ class MainActivity : Activity() {
                     IShizukuService.Stub.asInterface(service)
 
                 if (remote == null) {
-                    shizukuText.text = "特权服务连接失败"
+                    shizukuService = null
+                    userServiceBound = false
+                    shizukuText.text =
+                        "特权服务连接失败：返回空接口"
                     return
                 }
 
                 shizukuService = remote
-                shizukuText.text = "特权服务已连接，正在读取身份"
+                userServiceBound = true
 
-                // 在后台线程读取特权服务的真实运行身份
-                Thread {
-                    val result = try {
-                        remote.getIdentity()
-                    } catch (e: RemoteException) {
-                        "读取失败：${e.message}"
-                    } catch (e: Exception) {
-                        "发生错误：${e.message}"
-                    }
-
-                    runOnUiThread {
-                        shizukuText.text =
-                            "Shizuku 特权服务测试结果：\n$result"
-                    }
-                }.start()
+                readServiceIdentity(remote)
             }
 
             override fun onServiceDisconnected(
                 name: ComponentName?
             ) {
                 shizukuService = null
-                shizukuText.text = "Shizuku 特权服务已断开"
+                userServiceBound = false
+                shizukuText.text =
+                    "Shizuku 特权服务已断开"
             }
 
             override fun onBindingDied(name: ComponentName?) {
                 shizukuService = null
-                shizukuText.text = "Shizuku 服务绑定已失效"
+                userServiceBound = false
+                shizukuText.text =
+                    "Shizuku 服务绑定已失效"
             }
 
             override fun onNullBinding(name: ComponentName?) {
                 shizukuService = null
-                shizukuText.text = "Shizuku 返回了空服务"
+                userServiceBound = false
+                shizukuText.text =
+                    "Shizuku 返回了空服务"
             }
         }
 
@@ -120,6 +116,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 shizukuText.text = "Shizuku 服务已断开"
                 shizukuService = null
+                userServiceBound = false
             }
         }
 
@@ -129,7 +126,8 @@ class MainActivity : Activity() {
 
             if (requestCode == shizukuRequestCode) {
                 runOnUiThread {
-                    if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                    if (grantResult ==
+                        PackageManager.PERMISSION_GRANTED) {
                         shizukuText.text = "Shizuku 授权成功"
                         updateShizukuStatus()
                     } else {
@@ -218,7 +216,8 @@ class MainActivity : Activity() {
         runOnUiThread {
             try {
                 if (!Shizuku.pingBinder()) {
-                    shizukuText.text = "Shizuku 未运行或尚未连接"
+                    shizukuText.text =
+                        "Shizuku 未运行或尚未连接"
                     return@runOnUiThread
                 }
 
@@ -273,7 +272,32 @@ class MainActivity : Activity() {
         }
     }
 
-    // 启动 Shizuku UserService
+    // 读取特权服务真实运行身份
+    private fun readServiceIdentity(
+        remote: IShizukuService
+    ) {
+        shizukuText.text =
+            "特权服务已连接，正在读取身份……"
+
+        Thread {
+            val result = try {
+                remote.getIdentity()
+            } catch (e: RemoteException) {
+                "远程调用失败：${e.message}"
+            } catch (e: Exception) {
+                "身份读取异常：${e.javaClass.simpleName}\n${e.message}"
+            }
+
+            runOnUiThread {
+                if (shizukuService === remote) {
+                    shizukuText.text =
+                        "Shizuku 特权服务测试结果：\n$result"
+                }
+            }
+        }.start()
+    }
+
+    // 启动或重新测试 Shizuku UserService
     private fun startUserServiceTest() {
         try {
             if (!Shizuku.pingBinder()) {
@@ -287,12 +311,21 @@ class MainActivity : Activity() {
                 return
             }
 
-            if (shizukuService != null) {
-                shizukuText.text = "特权服务已经连接"
+            val currentService = shizukuService
+
+            if (currentService != null) {
+                readServiceIdentity(currentService)
                 return
             }
 
-            shizukuText.text = "正在启动 Shizuku 特权服务"
+            if (userServiceBound) {
+                shizukuText.text =
+                    "正在等待特权服务连接，请稍候……"
+                return
+            }
+
+            shizukuText.text =
+                "正在启动 Shizuku 特权服务……"
 
             Shizuku.bindUserService(
                 userServiceArgs,
@@ -302,8 +335,9 @@ class MainActivity : Activity() {
             userServiceBound = true
 
         } catch (e: Exception) {
+            userServiceBound = false
             shizukuText.text =
-                "启动特权服务失败：${e.message}"
+                "启动特权服务失败：${e.javaClass.simpleName}\n${e.message}"
         }
     }
 
@@ -470,7 +504,8 @@ class MainActivity : Activity() {
                     }
                 } else {
                     runOnUiThread {
-                        statusText.text = "GATT 服务添加失败"
+                        statusText.text =
+                            "GATT 服务添加失败"
                     }
                 }
             }
@@ -599,7 +634,8 @@ class MainActivity : Activity() {
         }
 
         runOnUiThread {
-            statusText.text = "已回传接收确认：$message"
+            statusText.text =
+                "已回传接收确认：$message"
         }
     }
 
@@ -613,6 +649,7 @@ class MainActivity : Activity() {
                 )
             } catch (_: Exception) {
             }
+
             userServiceBound = false
         }
 
