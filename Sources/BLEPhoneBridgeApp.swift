@@ -1,6 +1,7 @@
 
 import SwiftUI
 import CoreBluetooth
+import UIKit
 
 let bleServiceUUID = CBUUID(
     string: "7B2E0001-6A4D-4C8F-9B21-1234567890AB"
@@ -17,16 +18,71 @@ final class BLEManager: NSObject, ObservableObject,
     @Published var receivedMessage = ""
     @Published var isConnected = false
     @Published var isReady = false
+    @Published var debugLogs: [String] = []
+    @Published var isDebugTesting = false
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var messageCharacteristic: CBCharacteristic?
-
     private var pendingShortcutMessage: String?
+
+    // 接收三星分段回传的原始字节
+    private var debugData = Data()
 
     override init() {
         super.init()
         central = CBCentralManager(delegate: self, queue: nil)
+    }
+
+    // MARK: - 调试日志
+
+    private func addDebugLog(_ message: String) {
+        let time = Date().formatted(date: .omitted, time: .standard)
+        debugLogs.append("[\(time)] \(message)")
+    }
+
+    func startShizukuTest() {
+        guard isReady else {
+            status = "蓝牙通信尚未准备好，请等待三星连接"
+            return
+        }
+
+        // 每次测试先清空旧日志
+        debugLogs.removeAll()
+        debugData.removeAll()
+        isDebugTesting = true
+
+        addDebugLog("开始连接并测试三星 Shizuku 特权服务")
+        addDebugLog("正在向三星发送测试请求……")
+
+        sendMessage("DEBUG_SHIZUKU_TEST")
+    }
+
+    func copyDebugLogs() {
+        let content = debugLogs.joined(separator: "\n")
+        guard !content.isEmpty else {
+            status = "目前没有可复制的调试信息"
+            return
+        }
+
+        UIPasteboard.general.string = content
+        status = "调试信息已复制到剪贴板"
+    }
+
+    private func finishDebugLog() {
+        if let text = String(data: debugData, encoding: .utf8) {
+            let lines = text.components(separatedBy: .newlines)
+
+            for line in lines where !line.isEmpty {
+                addDebugLog(line)
+            }
+        } else {
+            addDebugLog("调试信息解码失败")
+        }
+
+        debugData.removeAll()
+        isDebugTesting = false
+        status = "三星特权服务测试信息接收完毕"
     }
 
     // MARK: - 蓝牙状态
@@ -71,7 +127,6 @@ final class BLEManager: NSObject, ObservableObject,
         status = "已连接，正在查找服务"
 
         peripheral.delegate = self
-
         peripheral.discoverServices([bleServiceUUID])
     }
 
@@ -129,7 +184,6 @@ final class BLEManager: NSObject, ObservableObject,
                 true,
                 for: characteristic
             )
-
         } else {
             status = "通信特征不支持消息回传"
         }
@@ -157,7 +211,6 @@ final class BLEManager: NSObject, ObservableObject,
         isReady = true
         status = "通信通道已准备好"
 
-        // 如果快捷指令提前传入消息，现在自动发送
         if let message = pendingShortcutMessage {
             pendingShortcutMessage = nil
             sendMessage(message)
@@ -239,9 +292,6 @@ final class BLEManager: NSObject, ObservableObject,
 
     // MARK: - 接收三星回传消息
 
-    
-    // MARK: - 接收三星回传消息
-
     func peripheral(
         _ peripheral: CBPeripheral,
         didUpdateValueFor characteristic: CBCharacteristic,
@@ -249,11 +299,36 @@ final class BLEManager: NSObject, ObservableObject,
     ) {
         if error != nil {
             status = "接收三星回传消息失败"
+            addDebugLog("接收三星回传消息失败")
             return
         }
 
-        guard let data = characteristic.value,
-              let message = String(data: data, encoding: .utf8) else {
+        guard let data = characteristic.value else {
+            return
+        }
+
+        // 调试信息开始
+        if data == Data("DEBUG_BEGIN".utf8) {
+            debugData.removeAll()
+            return
+        }
+
+        // 调试信息结束
+        if data == Data("DEBUG_END".utf8) {
+            finishDebugLog()
+            return
+        }
+
+        // 调试分段：D + 三位序号 + 冒号 + 最多15字节内容
+        if data.count >= 5 &&
+            data[data.startIndex] == 0x44 &&
+            data[data.startIndex + 4] == 0x3A {
+
+            debugData.append(data.subdata(in: 5..<data.count))
+            return
+        }
+
+        guard let message = String(data: data, encoding: .utf8) else {
             return
         }
 
@@ -263,7 +338,13 @@ final class BLEManager: NSObject, ObservableObject,
             )
 
             receivedMessage = originalMessage
-            status = "三星已收到指令：\(originalMessage)"
+
+            if originalMessage == "DEBUG_SHIZUKU_TEST" {
+                addDebugLog("三星已收到测试请求")
+                status = "三星已收到测试请求，等待检测结果"
+            } else {
+                status = "三星已收到指令：\(originalMessage)"
+            }
 
         } else if message.hasPrefix("RESULT|SUCCESS|") {
             let command = String(
@@ -290,7 +371,6 @@ final class BLEManager: NSObject, ObservableObject,
         }
     }
 
-
     // MARK: - 连接断开
 
     func centralManager(
@@ -300,8 +380,12 @@ final class BLEManager: NSObject, ObservableObject,
     ) {
         isConnected = false
         isReady = false
-
         status = "连接失败，请重试"
+
+        if isDebugTesting {
+            addDebugLog("蓝牙连接失败")
+            isDebugTesting = false
+        }
     }
 
     func centralManager(
@@ -311,10 +395,13 @@ final class BLEManager: NSObject, ObservableObject,
     ) {
         isConnected = false
         isReady = false
-
         messageCharacteristic = nil
-
         status = "连接已断开"
+
+        if isDebugTesting {
+            addDebugLog("蓝牙连接中断，测试未完成")
+            isDebugTesting = false
+        }
     }
 }
 
@@ -326,7 +413,7 @@ struct ContentView: View {
     @State private var messageText = ""
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 16) {
 
             Text("BLE 离线通信")
                 .font(.largeTitle)
@@ -363,10 +450,72 @@ struct ContentView: View {
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .disabled(!ble.isReady || messageText.isEmpty)
 
-            Text("收到的信息：\(ble.receivedMessage)")
-                .font(.title3)
+            Divider()
 
-            Spacer()
+            Button {
+                ble.startShizukuTest()
+            } label: {
+                HStack {
+                    if ble.isDebugTesting {
+                        ProgressView()
+                            .tint(.white)
+                    }
+
+                    Text("连接并测试特权服务")
+                }
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .padding()
+                .background(Color.green)
+                .foregroundColor(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+            .disabled(!ble.isReady || ble.isDebugTesting)
+
+            HStack {
+                Text("调试信息")
+                    .font(.headline)
+
+                Spacer()
+
+                Button("复制调试信息") {
+                    ble.copyDebugLogs()
+                }
+                .disabled(ble.debugLogs.isEmpty)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if ble.debugLogs.isEmpty {
+                        Text("点击“连接并测试特权服务”后，调试信息将在这里显示。")
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(
+                            Array(ble.debugLogs.enumerated()),
+                            id: \.offset
+                        ) { _, line in
+                            Text(line)
+                                .font(.system(.caption, design: .monospaced))
+                                .frame(
+                                    maxWidth: .infinity,
+                                    alignment: .leading
+                                )
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .padding(10)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 230)
+            .background(Color.secondary.opacity(0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            Text("收到的信息：\(ble.receivedMessage)")
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Spacer(minLength: 0)
         }
         .padding()
         .onOpenURL { url in
