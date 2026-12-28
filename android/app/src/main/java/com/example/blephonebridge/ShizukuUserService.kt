@@ -27,7 +27,90 @@ class ShizukuUserService(
             "身份读取失败：${e.message}"
         }
 
-        return identity + "\n\n" + getTetheringDiagnostics()
+        return identity +
+            "\n\n" + getTetheringDiagnostics() +
+            "\n\n" + getWifiHotspotStatus()
+    }
+
+    // 读取当前 Wi-Fi 移动热点的真实共享状态
+    private fun getWifiHotspotStatus(): String {
+        val result = StringBuilder()
+
+        result.append("===== 移动热点真实状态 =====\n")
+
+        return try {
+            val manager = context.getSystemService("tethering")
+                ?: return "===== 移动热点真实状态 =====\nTetheringManager 获取失败"
+
+            val tetheringClass =
+                Class.forName("android.net.TetheringManager")
+
+            // 读取当前正在进行网络共享的接口
+            val tetheredMethod =
+                tetheringClass.getMethod("getTetheredIfaces")
+
+            val tetheredIfaces =
+                tetheredMethod.invoke(manager) as? Array<*>
+                    ?: return "===== 移动热点真实状态 =====\n接口列表读取失败"
+
+            // 读取系统配置的 Wi-Fi 热点接口匹配规则
+            val regexMethod =
+                tetheringClass.getMethod("getTetherableWifiRegexs")
+
+            val wifiRegexes =
+                regexMethod.invoke(manager) as? Array<*>
+                    ?: return "===== 移动热点真实状态 =====\nWi-Fi 接口规则读取失败"
+
+            val wifiInterfaces = tetheredIfaces
+                .filterIsInstance<String>()
+                .filter { iface ->
+                    wifiRegexes
+                        .filterIsInstance<String>()
+                        .any { pattern ->
+                            try {
+                                Regex(pattern).matches(iface)
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                }
+
+            result.append(
+                "当前共享接口：" +
+                    if (tetheredIfaces.isEmpty()) "无" else
+                        tetheredIfaces.joinToString(", ")
+            )
+            result.append("\n")
+
+            result.append(
+                "Wi-Fi 热点接口：" +
+                    if (wifiInterfaces.isEmpty()) "无" else
+                        wifiInterfaces.joinToString(", ")
+            )
+            result.append("\n")
+
+            result.append(
+                "移动热点状态：" +
+                    if (wifiInterfaces.isNotEmpty()) "已开启" else "未开启"
+            )
+
+            result.toString()
+
+        } catch (e: Exception) {
+            val cause = if (
+                e is InvocationTargetException
+            ) {
+                e.targetException
+            } else {
+                e.cause ?: e
+            }
+
+            result.append(
+                "状态读取失败：${cause.javaClass.simpleName}\n"
+            )
+            result.append(cause.message ?: "未知错误")
+            result.toString()
+        }
     }
 
     // 执行热点开启或关闭
