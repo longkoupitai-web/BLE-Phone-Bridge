@@ -20,20 +20,25 @@ class ShizukuUserService : IShizukuService.Stub() {
             "身份读取失败：${e.message}"
         }
 
-        return identity + "\n\n" + getPermissionDiagnostics()
+        return identity + "\n\n" + getTetheringDiagnostics()
     }
 
-    // 读取 Shell 权限和热点服务信息
-    private fun getPermissionDiagnostics(): String {
+    // 检测系统热点服务是否可以访问
+    private fun getTetheringDiagnostics(): String {
         val command = """
-            echo '===== Shell权限信息 ====='
-            dumpsys package com.android.shell 2>&1 | grep -i -E -C 1 'TETHER_PRIVILEGED|NETWORK_SETTINGS'
+            echo '===== Tethering服务检查 ====='
+            service check tethering 2>&1
 
-            echo '===== Connectivity命令 ====='
-            cmd connectivity help 2>&1 | head -n 8
+            echo '===== 系统服务列表 ====='
+            service list 2>&1 | grep -i -E 'tethering|connectivity|wifi'
 
-            echo '===== Tethering热点状态 ====='
-            dumpsys tethering 2>&1 | grep -i -E 'wifi|softap|tether|error|entitlement|upstream' | head -n 16
+            echo '===== Tethering服务运行状态 ====='
+            dumpsys tethering 2>&1 | head -n 45
+
+            echo '===== 热点相关权限 ====='
+            dumpsys package com.android.shell 2>&1 |
+                grep -i -A 1 -E 'TETHER_PRIVILEGED|NETWORK_SETTINGS' |
+                head -n 12
         """.trimIndent()
 
         return try {
@@ -41,20 +46,24 @@ class ShizukuUserService : IShizukuService.Stub() {
                 .redirectErrorStream(true)
                 .start()
 
-            if (!process.waitFor(12, TimeUnit.SECONDS)) {
+            if (!process.waitFor(15, TimeUnit.SECONDS)) {
                 process.destroyForcibly()
-                return "权限检测超时，请重新测试"
+                return "系统热点服务检测超时"
             }
 
             val output = process.inputStream
                 .bufferedReader()
                 .use { it.readText() }
 
-            "热点权限检测结果：\n" +
-                if (output.isBlank()) "没有读取到相关信息" else output.take(1800)
+            "热点服务检测结果：\n" +
+                if (output.isBlank()) {
+                    "没有读取到系统服务信息"
+                } else {
+                    output.take(3000)
+                }
 
         } catch (e: Exception) {
-            "权限检测失败：${e.javaClass.simpleName}\n${e.message}"
+            "检测失败：${e.javaClass.simpleName}\n${e.message}"
         }
     }
 
