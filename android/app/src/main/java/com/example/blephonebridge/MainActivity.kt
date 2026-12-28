@@ -312,6 +312,120 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    // 由 iPhone 发起只读状态查询，不主动启动 Shizuku 特权服务
+    private fun runStatusQueryFromIPhone() {
+        if (debugRequestActive) {
+            sendDebugResult("已有一项状态检测或特权服务测试正在进行，请稍候。")
+            return
+        }
+
+        debugRequestActive = true
+
+        val report = StringBuilder()
+
+        report.appendLine("===== 三星手机状态 =====")
+
+        // BLE 连接状态
+        report.appendLine(
+            "BLE 连接状态：" +
+                if (connectedDevice != null) "已连接" else "未连接"
+        )
+
+        // BLE 回传订阅状态
+        report.appendLine(
+            "BLE 回传订阅：" +
+                if (subscribed) "已开启" else "未开启"
+        )
+
+        // Shizuku Binder 状态
+        val binderRunning = try {
+            Shizuku.pingBinder()
+        } catch (e: Exception) {
+            false
+        }
+
+        report.appendLine(
+            "Shizuku 运行状态：" +
+                if (binderRunning) "正在运行" else "未运行或连接中断"
+        )
+
+        if (!binderRunning) {
+            finishDebugResult(report.toString())
+            return
+        }
+
+        // Shizuku 授权状态
+        val permissionGranted = try {
+            Shizuku.checkSelfPermission() ==
+                PackageManager.PERMISSION_GRANTED
+        } catch (e: Exception) {
+            report.appendLine("Shizuku 授权检查异常：${e.message}")
+            finishDebugResult(report.toString())
+            return
+        }
+
+        report.appendLine(
+            "App 授权状态：" +
+                if (permissionGranted) "已授权" else "未授权"
+        )
+
+        if (!permissionGranted) {
+            finishDebugResult(report.toString())
+            return
+        }
+
+        // Shizuku 运行身份
+        val uid = try {
+            Shizuku.getUid()
+        } catch (e: Exception) {
+            report.appendLine("UID 获取失败：${e.message}")
+            -1
+        }
+
+        val identity = when (uid) {
+            0 -> "Root"
+            2000 -> "ADB Shell"
+            -1 -> "获取失败"
+            else -> "其他身份"
+        }
+
+        report.appendLine("Shizuku UID：$uid")
+        report.appendLine("运行身份：$identity")
+
+        // 检查已经连接的特权服务，不主动启动或重新绑定
+        val remote = shizukuService
+
+        report.appendLine(
+            "特权服务状态：" +
+                if (remote != null) "已连接" else "未连接"
+        )
+
+        report.appendLine(
+            "特权服务绑定状态：" +
+                if (userServiceBound) "已绑定" else "未绑定"
+        )
+
+        if (remote == null) {
+            finishDebugResult(report.toString())
+            return
+        }
+
+        // 在后台线程读取特权服务及 Tethering 诊断信息
+        Thread {
+            val serviceInfo = try {
+                remote.getIdentity()
+            } catch (e: Exception) {
+                "特权服务信息读取失败：${e.javaClass.simpleName}\n${e.message}"
+            }
+
+            report.appendLine()
+            report.appendLine("===== 特权服务及网络共享诊断 =====")
+            report.appendLine(serviceInfo)
+
+            finishDebugResult(report.toString())
+        }.start()
+    }
+
     // 由 iPhone 发起 Shizuku 测试
     private fun runShizukuTestFromIPhone() {
         if (debugRequestActive) {
@@ -787,6 +901,11 @@ class MainActivity : Activity() {
             }
 
             when (message) {
+                "GET_STATUS" -> {
+                    sendReceipt(device, message)
+                    runStatusQueryFromIPhone()
+                }
+
                 "DEBUG_SHIZUKU_TEST" -> {
                     sendReceipt(device, message)
                     runShizukuTestFromIPhone()
