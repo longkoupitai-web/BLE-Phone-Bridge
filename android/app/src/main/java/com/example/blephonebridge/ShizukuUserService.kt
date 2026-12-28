@@ -1,12 +1,15 @@
 
 package com.example.blephonebridge
 
+import android.content.Context
 import android.os.Process
 import android.system.Os
 import android.util.Log
 import java.util.concurrent.TimeUnit
 
-class ShizukuUserService : IShizukuService.Stub() {
+class ShizukuUserService(
+    private val context: Context
+) : IShizukuService.Stub() {
 
     override fun getIdentity(): String {
         val identity = try {
@@ -23,48 +26,105 @@ class ShizukuUserService : IShizukuService.Stub() {
         return identity + "\n\n" + getTetheringDiagnostics()
     }
 
-    // 检测系统热点服务是否可以访问
+    // 检测 TetheringManager 是否可以从 Shizuku 服务访问
     private fun getTetheringDiagnostics(): String {
+        val result = StringBuilder()
+
+        result.append("===== Context 信息 =====\n")
+
+        try {
+            result.append("Package=${context.packageName}\n")
+            result.append("OpPackage=${context.opPackageName}\n")
+        } catch (e: Exception) {
+            result.append("Context 信息读取失败：${e.message}\n")
+        }
+
+        result.append("\n===== TetheringManager 检测 =====\n")
+
+        try {
+            val manager = context.getSystemService("tethering")
+
+            if (manager == null) {
+                result.append("TetheringManager：获取失败，返回 null\n")
+            } else {
+                result.append(
+                    "TetheringManager：获取成功\n"
+                )
+
+                result.append(
+                    "实际类型：${manager.javaClass.name}\n"
+                )
+
+                val tetheringClass =
+                    Class.forName("android.net.TetheringManager")
+
+                result.append(
+                    "系统类加载：成功\n"
+                )
+
+                val methods = tetheringClass.methods
+                    .filter {
+                        it.name == "startTethering" ||
+                        it.name == "stopTethering"
+                    }
+
+                if (methods.isEmpty()) {
+                    result.append(
+                        "没有找到公开的热点启动或停止方法\n"
+                    )
+                } else {
+                    result.append("发现的方法：\n")
+
+                    methods.forEach { method ->
+                        val parameters =
+                            method.parameterTypes.joinToString {
+                                it.simpleName
+                            }
+
+                        result.append(
+                            "${method.name}($parameters)\n"
+                        )
+                    }
+                }
+            }
+
+        } catch (e: Exception) {
+            result.append(
+                "接口检测异常：${e.javaClass.simpleName}\n"
+            )
+            result.append("${e.message}\n")
+        }
+
+        result.append("\n===== 系统 Tethering 服务 =====\n")
+
         val command = """
-            echo '===== Tethering服务检查 ====='
             service check tethering 2>&1
-
-            echo '===== 系统服务列表 ====='
-            service list 2>&1 | grep -i -E 'tethering|connectivity|wifi'
-
-            echo '===== Tethering服务运行状态 ====='
-            dumpsys tethering 2>&1 | head -n 45
-
-            echo '===== 热点相关权限 ====='
-            dumpsys package com.android.shell 2>&1 |
-                grep -i -A 1 -E 'TETHER_PRIVILEGED|NETWORK_SETTINGS' |
-                head -n 12
+            dumpsys tethering 2>&1 | head -n 18
         """.trimIndent()
 
-        return try {
+        try {
             val process = ProcessBuilder("sh", "-c", command)
                 .redirectErrorStream(true)
                 .start()
 
-            if (!process.waitFor(15, TimeUnit.SECONDS)) {
+            if (!process.waitFor(12, TimeUnit.SECONDS)) {
                 process.destroyForcibly()
-                return "系统热点服务检测超时"
+                result.append("系统服务检测超时\n")
+            } else {
+                val output = process.inputStream
+                    .bufferedReader()
+                    .use { it.readText() }
+
+                result.append(output.take(1200))
             }
 
-            val output = process.inputStream
-                .bufferedReader()
-                .use { it.readText() }
-
-            "热点服务检测结果：\n" +
-                if (output.isBlank()) {
-                    "没有读取到系统服务信息"
-                } else {
-                    output.take(3000)
-                }
-
         } catch (e: Exception) {
-            "检测失败：${e.javaClass.simpleName}\n${e.message}"
+            result.append(
+                "系统服务检测失败：${e.message}\n"
+            )
         }
+
+        return result.toString().take(3000)
     }
 
     override fun destroy() {
