@@ -53,6 +53,9 @@ class MainActivity : Activity() {
     private var shizukuService: IShizukuService? = null
     private var userServiceBound = false
     private var debugRequestActive = false
+    // 热点控制指令状态
+    private var pendingHotspotCommand: String? = null
+    private var hotspotCommandActive = false
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -60,7 +63,7 @@ class MainActivity : Activity() {
         )
             .daemon(false)
             .tag("ble-phone-bridge-service")
-            .version(1)
+            .version(2)
             .processNameSuffix("bridge")
     }
 
@@ -83,7 +86,15 @@ class MainActivity : Activity() {
 
                 shizukuService = remote
                 userServiceBound = true
-                readServiceIdentity(remote)
+
+                val pendingCommand = pendingHotspotCommand
+
+                if (pendingCommand != null) {
+                    pendingHotspotCommand = null
+                    executeHotspotCommand(remote, pendingCommand)
+                } else {
+                    readServiceIdentity(remote)
+                }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
@@ -91,6 +102,15 @@ class MainActivity : Activity() {
                 userServiceBound = false
                 shizukuText.text = "Shizuku 特权服务已断开"
                 finishDebugResult("Shizuku 特权服务已断开")
+
+                val pendingCommand = pendingHotspotCommand
+                if (pendingCommand != null) {
+                    pendingHotspotCommand = null
+                    finishHotspotCommand(
+                        pendingCommand,
+                        "FAILED|Shizuku 服务连接中断"
+                    )
+                }
             }
 
             override fun onBindingDied(name: ComponentName?) {
@@ -98,6 +118,15 @@ class MainActivity : Activity() {
                 userServiceBound = false
                 shizukuText.text = "Shizuku 服务绑定已失效"
                 finishDebugResult("Shizuku 服务绑定已失效")
+
+                val pendingCommand = pendingHotspotCommand
+                if (pendingCommand != null) {
+                    pendingHotspotCommand = null
+                    finishHotspotCommand(
+                        pendingCommand,
+                        "FAILED|Shizuku 服务连接中断"
+                    )
+                }
             }
 
             override fun onNullBinding(name: ComponentName?) {
@@ -105,6 +134,15 @@ class MainActivity : Activity() {
                 userServiceBound = false
                 shizukuText.text = "Shizuku 返回了空服务"
                 finishDebugResult("Shizuku 返回了空服务")
+
+                val pendingCommand = pendingHotspotCommand
+                if (pendingCommand != null) {
+                    pendingHotspotCommand = null
+                    finishHotspotCommand(
+                        pendingCommand,
+                        "FAILED|Shizuku 服务连接中断"
+                    )
+                }
             }
         }
 
@@ -332,6 +370,144 @@ class MainActivity : Activity() {
                 "启动特权服务失败：${e.javaClass.simpleName}\n${e.message}"
             )
         }
+    }
+
+    // 由 iPhone 发起热点控制
+    private fun runHotspotCommandFromIPhone(command: String) {
+        if (hotspotCommandActive) {
+            sendResultMessage(
+                "RESULT|FAILED|$command|已有热点操作正在进行"
+            )
+            return
+        }
+
+        hotspotCommandActive = true
+
+        if (!Shizuku.pingBinder()) {
+            finishHotspotCommand(
+                command,
+                "FAILED|Shizuku 未运行或尚未连接"
+            )
+            return
+        }
+
+        if (Shizuku.checkSelfPermission() !=
+            PackageManager.PERMISSION_GRANTED) {
+            finishHotspotCommand(
+                command,
+                "FAILED|Shizuku 尚未获得授权"
+            )
+            return
+        }
+
+        val currentService = shizukuService
+
+        if (currentService != null) {
+            executeHotspotCommand(currentService, command)
+            return
+        }
+
+        pendingHotspotCommand = command
+
+        if (userServiceBound) {
+            return
+        }
+
+        try {
+            Shizuku.bindUserService(
+                userServiceArgs,
+                userServiceConnection
+            )
+
+            userServiceBound = true
+
+        } catch (e: Exception) {
+            pendingHotspotCommand = null
+
+            finishHotspotCommand(
+                command,
+                "FAILED|启动 Shizuku 服务失败：${e.message}"
+            )
+        }
+    }
+
+    // 在后台线程执行热点控制
+    private fun executeHotspotCommand(
+        remote: IShizukuService,
+        command: String
+    ) {
+        Thread {
+            val result = try {
+                remote.controlHotspot(command == "HOTSPOT_ON")
+            } catch (e: Exception) {
+                "FAILED|${e.javaClass.simpleName}:${e.message}"
+            }
+
+            runOnUiThread {
+                finishHotspotCommand(command, result)
+            }
+        }.start()
+    }
+
+    // 处理热点控制结果
+    private fun finishHotspotCommand(
+        command: String,
+        result: String
+    ) {
+        hotspotCommandActive = false
+
+        val response = when {
+            result == "SUCCESS" ->
+                "RESULT|SUCCESS|$command"
+
+            result.startsWith("REQUESTED|") ->
+                "RESULT|PENDING|$command|${result.removePrefix("REQUESTED|")}"
+
+            result.startsWith("FAILED|") ->
+                "RESULT|FAILED|$command|${result.removePrefix("FAILED|")}"
+
+            else ->
+                "RESULT|FAILED|$command|未知返回结果：$result"
+        }
+
+        sendResultMessage(response)
+    }
+
+    // 将执行结果按 BLE 默认 20 字节限制分段发送
+    private fun sendResultMessage(message: String) {
+        val device = connectedDevice
+
+        if (!subscribed || device == null) return
+
+        enqueueBlePayload(
+            "RESULT_BEGIN".toByteArray(Charsets.UTF_8)
+        )
+
+        val bytes = message.toByteArray(Charsets.UTF_8)
+        val chunkSize = 15
+        var sequence = 0
+        var offset = 0
+
+        while (offset < bytes.size && sequence <= 999) {
+            val end = minOf(offset + chunkSize, bytes.size)
+
+            val header = String.format(
+                Locale.US,
+                "R%03d:",
+                sequence
+            ).toByteArray(Charsets.US_ASCII)
+
+            enqueueBlePayload(
+                header + bytes.copyOfRange(offset, end)
+            )
+
+            offset = end
+            sequence++
+        }
+
+        enqueueBlePayload(
+            "RESULT_END".toByteArray(Charsets.UTF_8)
+        )
     }
 
     // 把完整检测结果通过 BLE 分段回传
@@ -610,12 +786,20 @@ class MainActivity : Activity() {
                 return
             }
 
-            // iPhone 请求测试特权服务
-            if (message == "DEBUG_SHIZUKU_TEST") {
-                sendReceipt(device, message)
-                runShizukuTestFromIPhone()
-            } else {
-                sendReceipt(device, message)
+            when (message) {
+                "DEBUG_SHIZUKU_TEST" -> {
+                    sendReceipt(device, message)
+                    runShizukuTestFromIPhone()
+                }
+
+                "HOTSPOT_ON", "HOTSPOT_OFF" -> {
+                    sendReceipt(device, message)
+                    runHotspotCommandFromIPhone(message)
+                }
+
+                else -> {
+                    sendReceipt(device, message)
+                }
             }
         }
 
