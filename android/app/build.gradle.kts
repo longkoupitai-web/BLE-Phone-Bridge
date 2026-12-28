@@ -8,6 +8,11 @@ android {
     namespace = "com.example.blephonebridge"
     compileSdk = 35
 
+    // 启用 AIDL 接口自动生成
+    buildFeatures {
+        aidl = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
