@@ -277,7 +277,6 @@ class MainActivity : Activity() {
     // 由 iPhone 发起 Shizuku 测试
     private fun runShizukuTestFromIPhone() {
         if (debugRequestActive) {
-            sendDebugResult("已有一项特权服务测试正在进行，请稍候。")
             return
         }
 
