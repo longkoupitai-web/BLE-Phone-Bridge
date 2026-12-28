@@ -28,6 +28,8 @@ final class BLEManager: NSObject, ObservableObject,
 
     // 接收三星分段回传的原始字节
     private var debugData = Data()
+    // 接收热点执行结果分段，按序号保存原始字节
+    private var resultChunks: [Int: Data] = [:]
 
     override init() {
         super.init()
@@ -83,6 +85,63 @@ final class BLEManager: NSObject, ObservableObject,
         debugData.removeAll()
         isDebugTesting = false
         status = "三星特权服务测试信息接收完毕"
+    }
+
+    // MARK: - 组装热点执行结果
+
+    private func finishHotspotResult() {
+        let sortedKeys = resultChunks.keys.sorted()
+
+        var combinedData = Data()
+
+        for key in sortedKeys {
+            if let chunk = resultChunks[key] {
+                combinedData.append(chunk)
+            }
+        }
+
+        resultChunks.removeAll()
+
+        guard let message = String(data: combinedData, encoding: .utf8) else {
+            status = "热点执行结果解码失败"
+            receivedMessage = "热点执行结果解码失败"
+            return
+        }
+
+        processHotspotResult(message)
+    }
+
+    // MARK: - 处理热点执行结果
+
+    private func processHotspotResult(_ message: String) {
+        if message.hasPrefix("RESULT|SUCCESS|") {
+            let command = String(
+                message.dropFirst("RESULT|SUCCESS|".count)
+            )
+
+            receivedMessage = "执行成功：\(command)"
+            status = "三星已成功执行：\(command)"
+
+        } else if message.hasPrefix("RESULT|FAILED|") {
+            let result = String(
+                message.dropFirst("RESULT|FAILED|".count)
+            )
+
+            receivedMessage = "执行失败：\(result)"
+            status = "三星执行失败：\(result)"
+
+        } else if message.hasPrefix("RESULT|PENDING|") {
+            let result = String(
+                message.dropFirst("RESULT|PENDING|".count)
+            )
+
+            receivedMessage = "执行状态待确认：\(result)"
+            status = "三星已收到操作请求，最终状态尚未确认：\(result)"
+
+        } else {
+            receivedMessage = message
+            status = "收到三星热点执行结果"
+        }
     }
 
     // MARK: - 蓝牙状态
@@ -307,19 +366,51 @@ final class BLEManager: NSObject, ObservableObject,
             return
         }
 
-        // 调试信息开始
+        // 热点执行结果开始
+        if data == Data("RESULT_BEGIN".utf8) {
+            resultChunks.removeAll()
+            return
+        }
+
+        // 热点执行结果结束：全部分段收齐后再解码
+        if data == Data("RESULT_END".utf8) {
+            finishHotspotResult()
+            return
+        }
+
+        // 热点结果分段：R + 三位序号 + 冒号 + 原始字节
+        if data.count >= 5 &&
+            data[data.startIndex] == 0x52 &&
+            data[data.startIndex + 4] == 0x3A {
+
+            let sequenceData = data.subdata(in: 1..<4)
+
+            if let sequenceText = String(
+                data: sequenceData,
+                encoding: .utf8
+            ), let sequence = Int(sequenceText) {
+
+                resultChunks[sequence] = data.subdata(
+                    in: 5..<data.count
+                )
+            }
+
+            return
+        }
+
+        // 原有调试信息开始
         if data == Data("DEBUG_BEGIN".utf8) {
             debugData.removeAll()
             return
         }
 
-        // 调试信息结束
+        // 原有调试信息结束
         if data == Data("DEBUG_END".utf8) {
             finishDebugLog()
             return
         }
 
-        // 调试分段：D + 三位序号 + 冒号 + 最多15字节内容
+        // 原有调试分段：D + 三位序号 + 冒号 + 内容
         if data.count >= 5 &&
             data[data.startIndex] == 0x44 &&
             data[data.startIndex + 4] == 0x3A {
@@ -346,21 +437,8 @@ final class BLEManager: NSObject, ObservableObject,
                 status = "三星已收到指令：\(originalMessage)"
             }
 
-        } else if message.hasPrefix("RESULT|SUCCESS|") {
-            let command = String(
-                message.dropFirst("RESULT|SUCCESS|".count)
-            )
-
-            receivedMessage = "执行成功：\(command)"
-            status = "三星已成功执行：\(command)"
-
-        } else if message.hasPrefix("RESULT|FAILED|") {
-            let result = String(
-                message.dropFirst("RESULT|FAILED|".count)
-            )
-
-            receivedMessage = "执行失败：\(result)"
-            status = "三星执行失败：\(result)"
+        } else if message.hasPrefix("RESULT|") {
+            processHotspotResult(message)
 
         } else if message == "ACK" {
             receivedMessage = "旧版 ACK 确认"
