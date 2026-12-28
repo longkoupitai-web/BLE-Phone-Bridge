@@ -239,6 +239,9 @@ final class BLEManager: NSObject, ObservableObject,
 
     // MARK: - 接收三星回传消息
 
+    
+    // MARK: - 接收三星回传消息
+
     func peripheral(
         _ peripheral: CBPeripheral,
         didUpdateValueFor characteristic: CBCharacteristic,
@@ -254,20 +257,39 @@ final class BLEManager: NSObject, ObservableObject,
             return
         }
 
-        receivedMessage = message
-
         if message.hasPrefix("RECEIVED|") {
             let originalMessage = String(
                 message.dropFirst("RECEIVED|".count)
             )
 
+            receivedMessage = originalMessage
             status = "三星已收到指令：\(originalMessage)"
 
+        } else if message.hasPrefix("RESULT|SUCCESS|") {
+            let command = String(
+                message.dropFirst("RESULT|SUCCESS|".count)
+            )
+
+            receivedMessage = "执行成功：\(command)"
+            status = "三星已成功执行：\(command)"
+
+        } else if message.hasPrefix("RESULT|FAILED|") {
+            let result = String(
+                message.dropFirst("RESULT|FAILED|".count)
+            )
+
+            receivedMessage = "执行失败：\(result)"
+            status = "三星执行失败：\(result)"
+
         } else if message == "ACK" {
-            // 兼容旧版本三星端 ACK 回传
+            receivedMessage = "旧版 ACK 确认"
             status = "收到旧版 ACK 确认"
+
+        } else {
+            receivedMessage = message
         }
     }
+
 
     // MARK: - 连接断开
 
