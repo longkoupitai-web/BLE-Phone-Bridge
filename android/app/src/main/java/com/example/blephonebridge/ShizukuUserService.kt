@@ -23,21 +23,17 @@ class ShizukuUserService : IShizukuService.Stub() {
         return identity + "\n\n" + getPermissionDiagnostics()
     }
 
-    // 检测热点权限和系统网络服务，不修改任何设置
+    // 读取 Shell 权限和热点服务信息
     private fun getPermissionDiagnostics(): String {
         val command = """
-            echo '===== 热点权限 ====='
-            echo -n 'TETHER_PRIVILEGED: '
-            cmd package check-permission android.permission.TETHER_PRIVILEGED com.android.shell 0 2>&1
-
-            echo -n 'NETWORK_SETTINGS: '
-            cmd package check-permission android.permission.NETWORK_SETTINGS com.android.shell 0 2>&1
+            echo '===== Shell权限信息 ====='
+            dumpsys package com.android.shell 2>&1 | grep -i -E -C 1 'TETHER_PRIVILEGED|NETWORK_SETTINGS'
 
             echo '===== Connectivity命令 ====='
             cmd connectivity help 2>&1 | head -n 8
 
-            echo '===== Tethering服务状态 ====='
-            dumpsys tethering 2>&1 | head -n 12
+            echo '===== Tethering热点状态 ====='
+            dumpsys tethering 2>&1 | grep -i -E 'wifi|softap|tether|error|entitlement|upstream' | head -n 16
         """.trimIndent()
 
         return try {
@@ -54,7 +50,8 @@ class ShizukuUserService : IShizukuService.Stub() {
                 .bufferedReader()
                 .use { it.readText() }
 
-            "热点权限检测结果：\n" + output.take(1800)
+            "热点权限检测结果：\n" +
+                if (output.isBlank()) "没有读取到相关信息" else output.take(1800)
 
         } catch (e: Exception) {
             "权限检测失败：${e.javaClass.simpleName}\n${e.message}"
