@@ -13,6 +13,7 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import rikka.shizuku.Shizuku
 import java.util.UUID
 
 class MainActivity : Activity() {
@@ -26,14 +27,47 @@ class MainActivity : Activity() {
     private val cccdUUID =
         UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
 
+    private val shizukuRequestCode = 200
+
     private lateinit var statusText: TextView
     private lateinit var messageText: TextView
+    private lateinit var shizukuText: TextView
 
     private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var characteristic: BluetoothGattCharacteristic? = null
     private var connectedDevice: BluetoothDevice? = null
     private var subscribed = false
+
+    // Shizuku 服务连接监听
+    private val binderReceivedListener =
+        Shizuku.OnBinderReceivedListener {
+            updateShizukuStatus()
+        }
+
+    private val binderDeadListener =
+        Shizuku.OnBinderDeadListener {
+            runOnUiThread {
+                shizukuText.text = "Shizuku 服务已断开"
+            }
+        }
+
+    // Shizuku 授权结果监听
+    private val permissionResultListener =
+        Shizuku.OnRequestPermissionResultListener {
+                requestCode, grantResult ->
+
+            if (requestCode == shizukuRequestCode) {
+                runOnUiThread {
+                    if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                        shizukuText.text = "Shizuku 授权成功"
+                        updateShizukuStatus()
+                    } else {
+                        shizukuText.text = "Shizuku 授权被拒绝"
+                    }
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,13 +79,18 @@ class MainActivity : Activity() {
         }
 
         statusText = TextView(this).apply {
-            textSize = 20f
+            textSize = 18f
             text = "等待启动"
         }
 
         messageText = TextView(this).apply {
-            textSize = 26f
+            textSize = 22f
             text = "收到的信息：暂无"
+        }
+
+        shizukuText = TextView(this).apply {
+            textSize = 18f
+            text = "正在检测 Shizuku"
         }
 
         val startButton = Button(this).apply {
@@ -61,15 +100,99 @@ class MainActivity : Activity() {
             }
         }
 
+        val shizukuButton = Button(this).apply {
+            text = "申请 Shizuku 授权"
+            setOnClickListener {
+                requestShizukuPermission()
+            }
+        }
+
+        val refreshButton = Button(this).apply {
+            text = "检测 Shizuku 状态"
+            setOnClickListener {
+                updateShizukuStatus()
+            }
+        }
+
         layout.addView(statusText)
         layout.addView(messageText)
+        layout.addView(shizukuText)
+        layout.addView(shizukuButton)
+        layout.addView(refreshButton)
         layout.addView(startButton)
 
         setContentView(layout)
 
+        // 注册 Shizuku 监听
+        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+        Shizuku.addBinderDeadListener(binderDeadListener)
+        Shizuku.addRequestPermissionResultListener(permissionResultListener)
+
+        updateShizukuStatus()
+
+        // 启动 BLE
         checkPermissionsAndStart()
     }
 
+    // 检测 Shizuku 状态
+    private fun updateShizukuStatus() {
+        runOnUiThread {
+            try {
+                if (!Shizuku.pingBinder()) {
+                    shizukuText.text = "Shizuku 未运行或尚未连接"
+                    return@runOnUiThread
+                }
+
+                val permission = Shizuku.checkSelfPermission()
+
+                if (permission != PackageManager.PERMISSION_GRANTED) {
+                    shizukuText.text = "Shizuku 正在运行，但 App 尚未获得授权"
+                    return@runOnUiThread
+                }
+
+                val uid = Shizuku.getUid()
+
+                val identity = when (uid) {
+                    0 -> "Root（UID 0）"
+                    2000 -> "ADB Shell（UID 2000）"
+                    else -> "其他身份（UID $uid）"
+                }
+
+                shizukuText.text =
+                    "Shizuku 已连接\n授权成功\n运行身份：$identity"
+
+            } catch (e: Exception) {
+                shizukuText.text =
+                    "Shizuku 检测失败：${e.message}"
+            }
+        }
+    }
+
+    // 申请 Shizuku 授权
+    private fun requestShizukuPermission() {
+        try {
+            if (!Shizuku.pingBinder()) {
+                shizukuText.text = "Shizuku 未运行，请先启动 Shizuku"
+                return
+            }
+
+            if (Shizuku.checkSelfPermission() ==
+                PackageManager.PERMISSION_GRANTED) {
+                updateShizukuStatus()
+                return
+            }
+
+            Shizuku.requestPermission(shizukuRequestCode)
+
+            shizukuText.text = "已发送授权请求，请在 Shizuku 窗口中确认"
+
+        } catch (e: Exception) {
+            shizukuText.text =
+                "申请授权失败：${e.message}"
+        }
+    }
+
+    // 检查蓝牙权限
     private fun checkPermissionsAndStart() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val permissions = arrayOf(
@@ -102,13 +225,16 @@ class MainActivity : Activity() {
 
         if (requestCode == 100 &&
             grantResults.isNotEmpty() &&
-            grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+            grantResults.all {
+                it == PackageManager.PERMISSION_GRANTED
+            }) {
             startBLE()
-        } else {
+        } else if (requestCode == 100) {
             statusText.text = "需要授予蓝牙权限"
         }
     }
 
+    // 启动 BLE 服务
     private fun startBLE() {
         val manager = getSystemService(BLUETOOTH_SERVICE)
                 as BluetoothManager
@@ -164,6 +290,7 @@ class MainActivity : Activity() {
         statusText.text = "正在启动 BLE 服务"
     }
 
+    // 开启 BLE 广播
     private fun startAdvertising() {
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
@@ -202,6 +329,7 @@ class MainActivity : Activity() {
             }
         }
 
+    // BLE GATT 回调
     private val gattCallback = object : BluetoothGattServerCallback() {
 
         override fun onServiceAdded(
@@ -302,6 +430,7 @@ class MainActivity : Activity() {
         }
     }
 
+    // 回传接收确认
     private fun sendReceipt(
         device: BluetoothDevice,
         characteristic: BluetoothGattCharacteristic,
@@ -333,6 +462,12 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+
+        Shizuku.removeBinderReceivedListener(binderReceivedListener)
+        Shizuku.removeBinderDeadListener(binderDeadListener)
+        Shizuku.removeRequestPermissionResultListener(
+            permissionResultListener
+        )
 
         advertiser?.stopAdvertising(advertiseCallback)
         gattServer?.close()
