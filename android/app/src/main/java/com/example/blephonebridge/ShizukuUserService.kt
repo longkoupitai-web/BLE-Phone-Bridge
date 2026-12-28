@@ -23,20 +23,22 @@ class ShizukuUserService : IShizukuService.Stub() {
         return identity + "\n\n" + getHotspotDiagnostics()
     }
 
-    // 只读取系统支持的命令，不执行热点开关
+    // 精简检测热点相关系统命令
     private fun getHotspotDiagnostics(): String {
         return try {
-            val process = ProcessBuilder(
-                "sh",
-                "-c",
-                """
-                echo '===== cmd wifi help ====='
-                cmd wifi help 2>&1
-                echo '===== cmd tethering help ====='
-                cmd tethering help 2>&1
+            val command = """
+                echo '===== Wi-Fi热点相关命令 ====='
+                cmd wifi help 2>&1 | grep -i -E 'hotspot|softap|tether|wifi-enabled|status' | head -n 12
+
+                echo '===== Tethering命令 ====='
+                cmd tethering help 2>&1 | head -n 18
+
                 echo '===== 相关系统服务 ====='
-                service list 2>&1 | grep -i -E 'wifi|tether|connectivity'
-                """.trimIndent()
+                service list 2>&1 | grep -i -E 'wifi|tether|connectivity' | head -n 15
+            """.trimIndent()
+
+            val process = ProcessBuilder(
+                "sh", "-c", command
             )
                 .redirectErrorStream(true)
                 .start()
@@ -45,16 +47,15 @@ class ShizukuUserService : IShizukuService.Stub() {
                 .bufferedReader()
                 .use { it.readText() }
 
-            if (!process.waitFor(8, TimeUnit.SECONDS)) {
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
                 process.destroyForcibly()
                 "热点命令检测超时"
             } else {
-                "热点命令检测结果：\n" +
-                    output.take(3500)
+                "热点检测结果：\n" + output.take(2200)
             }
 
         } catch (e: Exception) {
-            "热点命令检测失败：${e.javaClass.simpleName}\n${e.message}"
+            "热点检测失败：${e.javaClass.simpleName}\n${e.message}"
         }
     }
 
