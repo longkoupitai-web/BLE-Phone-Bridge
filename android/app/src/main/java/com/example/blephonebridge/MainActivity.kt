@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     // 热点控制指令状态
     private var pendingHotspotCommand: String? = null
     private var hotspotCommandActive = false
+    private var pendingDiagnosticsReport: String? = null
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -79,6 +80,7 @@ class MainActivity : Activity() {
                 if (remote == null) {
                     shizukuService = null
                     userServiceBound = false
+                    pendingDiagnosticsReport = null
                     shizukuText.text = "特权服务连接失败：返回空接口"
                     finishDebugResult("特权服务连接失败：返回空接口")
                     return
@@ -88,12 +90,15 @@ class MainActivity : Activity() {
                 userServiceBound = true
 
                 val pendingCommand = pendingHotspotCommand
-
+                val pendingReport = pendingDiagnosticsReport
                 if (pendingCommand != null) {
                     pendingHotspotCommand = null
                     executeHotspotCommand(remote, pendingCommand)
+                } else if (pendingReport != null) {
+                    pendingDiagnosticsReport = null
+                    readDeviceDiagnostics(remote, pendingReport)
                 } else {
-                    readServiceIdentity(remote)
+                    shizukuText.text = "Shizuku 特权服务已连接"
                 }
             }
 
@@ -101,6 +106,7 @@ class MainActivity : Activity() {
                 shizukuService = null
                 userServiceBound = false
                 shizukuText.text = "Shizuku 特权服务已断开"
+                pendingDiagnosticsReport = null
                 finishDebugResult("Shizuku 特权服务已断开")
 
                 val pendingCommand = pendingHotspotCommand
@@ -117,6 +123,7 @@ class MainActivity : Activity() {
                 shizukuService = null
                 userServiceBound = false
                 shizukuText.text = "Shizuku 服务绑定已失效"
+                pendingDiagnosticsReport = null
                 finishDebugResult("Shizuku 服务绑定已失效")
 
                 val pendingCommand = pendingHotspotCommand
@@ -133,6 +140,7 @@ class MainActivity : Activity() {
                 shizukuService = null
                 userServiceBound = false
                 shizukuText.text = "Shizuku 返回了空服务"
+                pendingDiagnosticsReport = null
                 finishDebugResult("Shizuku 返回了空服务")
 
                 val pendingCommand = pendingHotspotCommand
@@ -157,6 +165,7 @@ class MainActivity : Activity() {
                 shizukuText.text = "Shizuku 服务已断开"
                 shizukuService = null
                 userServiceBound = false
+                pendingDiagnosticsReport = null
             }
             finishDebugResult("Shizuku 服务已断开")
         }
@@ -231,6 +240,9 @@ class MainActivity : Activity() {
 
         updateShizukuStatus()
 
+        // 打开 App 后自动发起 UserService 绑定
+        startUserServiceOnAppLaunch()
+
         // 保留自动启动：打开 App 后自动开启 BLE 服务
         checkPermissionsAndStart()
     }
@@ -263,6 +275,32 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 shizukuText.text = "Shizuku 检测失败：${e.message}"
             }
+        }
+    }
+
+    // 打开 App 时自动发起 UserService 绑定请求
+    private fun startUserServiceOnAppLaunch() {
+        try {
+            if (!Shizuku.pingBinder()) {
+                return
+            }
+            if (Shizuku.checkSelfPermission() !=
+                PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+            if (shizukuService != null || userServiceBound) {
+                return
+            }
+            Shizuku.bindUserService(
+                userServiceArgs,
+                userServiceConnection
+            )
+            userServiceBound = true
+            shizukuText.text = "已发起 Shizuku UserService 启动请求"
+        } catch (e: Exception) {
+            userServiceBound = false
+            shizukuText.text =
+                "UserService 启动请求失败：${e.message}"
         }
     }
 
@@ -484,6 +522,118 @@ class MainActivity : Activity() {
                 "启动特权服务失败：${e.javaClass.simpleName}\n${e.message}"
             )
         }
+    }
+
+    // 由 iPhone 发起统一设备检测
+    private fun runDeviceDiagnosticsFromIPhone() {
+        if (debugRequestActive) {
+            sendDebugResult("已有一项设备检测正在进行，请稍候。")
+            return
+        }
+        debugRequestActive = true
+        val report = StringBuilder()
+        report.appendLine("===== 三星手机设备检测 =====")
+        report.appendLine(
+            "BLE 连接状态：" +
+                if (connectedDevice != null) "已连接" else "未连接"
+        )
+        report.appendLine(
+            "BLE 回传订阅：" +
+                if (subscribed) "已开启" else "未开启"
+        )
+        val binderRunning = try {
+            Shizuku.pingBinder()
+        } catch (e: Exception) {
+            false
+        }
+        report.appendLine(
+            "Shizuku 运行状态：" +
+                if (binderRunning) "正在运行" else "未运行或连接中断"
+        )
+        if (!binderRunning) {
+            finishDebugResult(report.toString())
+            return
+        }
+        val permissionGranted = try {
+            Shizuku.checkSelfPermission() ==
+                PackageManager.PERMISSION_GRANTED
+        } catch (e: Exception) {
+            report.appendLine("授权状态检查失败：${e.message}")
+            finishDebugResult(report.toString())
+            return
+        }
+        report.appendLine(
+            "App 授权状态：" +
+                if (permissionGranted) "已授权" else "未授权"
+        )
+        if (!permissionGranted) {
+            finishDebugResult(report.toString())
+            return
+        }
+        val uid = try {
+            Shizuku.getUid()
+        } catch (e: Exception) {
+            report.appendLine("UID 获取失败：${e.message}")
+            -1
+        }
+        val identity = when (uid) {
+            0 -> "Root"
+            2000 -> "ADB Shell"
+            -1 -> "获取失败"
+            else -> "其他身份"
+        }
+        report.appendLine("Shizuku UID：$uid")
+        report.appendLine("Shizuku 运行身份：$identity")
+        val remote = shizukuService
+        report.appendLine(
+            "UserService 连接状态：" +
+                if (remote != null) "已连接" else "尚未连接"
+        )
+        report.appendLine(
+            "UserService 绑定状态：" +
+                if (userServiceBound) "已绑定" else "未绑定"
+        )
+        if (remote != null) {
+            readDeviceDiagnostics(remote, report.toString())
+            return
+        }
+        pendingDiagnosticsReport = report.toString()
+        if (userServiceBound) {
+            return
+        }
+        try {
+            Shizuku.bindUserService(
+                userServiceArgs,
+                userServiceConnection
+            )
+            userServiceBound = true
+            shizukuText.text = "正在启动 UserService 并执行设备检测"
+        } catch (e: Exception) {
+            pendingDiagnosticsReport = null
+            finishDebugResult(
+                report.toString() +
+                    "\nUserService 启动失败：${e.javaClass.simpleName}\n${e.message}"
+            )
+        }
+    }
+
+    // 读取 UserService 和系统网络共享诊断信息
+    private fun readDeviceDiagnostics(
+        remote: IShizukuService,
+        initialReport: String
+    ) {
+        Thread {
+            val report = StringBuilder(initialReport)
+            report.appendLine()
+            report.appendLine("===== UserService 及系统权限检测 =====")
+            val serviceInfo = try {
+                remote.getIdentity()
+            } catch (e: Exception) {
+                "特权服务信息读取失败：${e.javaClass.simpleName}\n${e.message}"
+            }
+            report.appendLine(serviceInfo)
+            finishDebugResult(report.toString())
+        }.start()
     }
 
     // 由 iPhone 发起热点控制
@@ -901,14 +1051,9 @@ class MainActivity : Activity() {
             }
 
             when (message) {
-                "GET_STATUS" -> {
+                "DEVICE_DIAGNOSTICS" -> {
                     sendReceipt(device, message)
-                    runStatusQueryFromIPhone()
-                }
-
-                "DEBUG_SHIZUKU_TEST" -> {
-                    sendReceipt(device, message)
-                    runShizukuTestFromIPhone()
+                    runDeviceDiagnosticsFromIPhone()
                 }
 
                 "HOTSPOT_ON", "HOTSPOT_OFF" -> {
