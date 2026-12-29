@@ -45,6 +45,8 @@ final class WiFiStatusMonitor: ObservableObject {
 final class BLEManager: NSObject, ObservableObject,
     CBCentralManagerDelegate, CBPeripheralDelegate {
 
+    static let shared = BLEManager()
+
     @Published var status = "等待蓝牙启动"
     @Published var receivedMessage = ""
     @Published var isConnected = false
@@ -638,7 +640,7 @@ final class BLEManager: NSObject, ObservableObject,
 
 struct ContentView: View {
 
-    @StateObject private var ble = BLEManager()
+    @StateObject private var ble = BLEManager.shared
     @StateObject private var wifiMonitor = WiFiStatusMonitor()
 
     @State private var messageText = ""
