@@ -1,6 +1,7 @@
 import Foundation
 import NetworkExtension
 import Security
+import Combine
 
 final class HotspotWiFiManager: ObservableObject {
 
