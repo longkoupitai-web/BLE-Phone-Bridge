@@ -598,129 +598,191 @@ final class BLEManager: NSObject, ObservableObject,
 struct ContentView: View {
 
     @StateObject private var ble = BLEManager()
+    @StateObject private var hotspotWiFi = HotspotWiFiManager()
+
     @State private var messageText = ""
 
     var body: some View {
-        VStack(spacing: 16) {
+        ScrollView {
+            VStack(spacing: 16) {
 
-            Text("BLE 离线通信")
-                .font(.largeTitle)
-                .bold()
+                Text("BLE 离线通信")
+                    .font(.largeTitle)
+                    .bold()
 
-            Text(ble.status)
-                .font(.headline)
-                .multilineTextAlignment(.center)
-
-            Text(
-                ble.isConnected
-                ? "设备已连接"
-                : "等待设备连接"
-            )
-            .foregroundColor(
-                ble.isConnected ? .green : .secondary
-            )
-
-            TextField(
-                "请输入要发送的文字",
-                text: $messageText
-            )
-            .textFieldStyle(.roundedBorder)
-            .padding(.horizontal)
-
-            Button("发送消息") {
-                ble.sendMessage(messageText)
-            }
-            .font(.title2)
-            .padding()
-            .frame(maxWidth: .infinity)
-            .background(Color.blue)
-            .foregroundColor(.white)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .disabled(!ble.isReady || messageText.isEmpty)
-
-            Divider()
-
-            Button {
-                ble.startShizukuTest()
-            } label: {
-                HStack {
-                    if ble.isDebugTesting {
-                        ProgressView()
-                            .tint(.white)
-                    }
-
-                    Text("连接并测试特权服务")
-                }
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(Color.green)
-                .foregroundColor(.white)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-            }
-            .disabled(!ble.isReady || ble.isDebugTesting)
-
-            HStack {
-                Text("调试信息")
+                Text(ble.status)
                     .font(.headline)
+                    .multilineTextAlignment(.center)
 
-                Spacer()
-
-                Button("复制调试信息") {
-                    ble.copyDebugLogs()
-                }
-                .disabled(ble.debugLogs.isEmpty)
-            }
-
-            ScrollView {
-                VStack(
-                    alignment: .leading,
-                    spacing: 8
-                ) {
-                    if ble.debugLogs.isEmpty {
-                        Text("点击“连接并测试特权服务”后，调试信息将在这里显示。")
-                            .foregroundColor(.secondary)
-                    } else {
-                        ForEach(
-                            Array(ble.debugLogs.enumerated()),
-                            id: \.offset
-                        ) { _, line in
-                            Text(line)
-                                .font(
-                                    .system(
-                                        .caption,
-                                        design: .monospaced
-                                    )
-                                )
-                                .frame(
-                                    maxWidth: .infinity,
-                                    alignment: .leading
-                                )
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-                .padding(10)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 230)
-            .background(
-                Color.secondary.opacity(0.10)
-            )
-            .clipShape(
-                RoundedRectangle(cornerRadius: 10)
-            )
-
-            Text("收到的信息：\(ble.receivedMessage)")
-                .font(.caption)
-                .frame(
-                    maxWidth: .infinity,
-                    alignment: .leading
+                Text(
+                    ble.isConnected
+                    ? "设备已连接"
+                    : "等待设备连接"
+                )
+                .foregroundColor(
+                    ble.isConnected ? .green : .secondary
                 )
 
-            Spacer(minLength: 0)
+                TextField(
+                    "请输入要发送的文字",
+                    text: $messageText
+                )
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal)
+
+                Button("发送消息") {
+                    ble.sendMessage(messageText)
+                }
+                .font(.title2)
+                .padding()
+                .frame(maxWidth: .infinity)
+                .background(Color.blue)
+                .foregroundColor(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .disabled(!ble.isReady || messageText.isEmpty)
+
+                Divider()
+
+                // MARK: - 三星热点配置
+
+                VStack(alignment: .leading, spacing: 12) {
+
+                    Text("三星热点配置")
+                        .font(.headline)
+
+                    TextField(
+                        "三星热点名称（SSID）",
+                        text: $hotspotWiFi.ssid
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                    SecureField(
+                        "三星热点密码",
+                        text: $hotspotWiFi.password
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                    Button("保存热点配置") {
+                        hotspotWiFi.saveConfiguration()
+                    }
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(Color.blue)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                    Button("测试连接三星热点") {
+                        hotspotWiFi.connectToSavedNetwork()
+                    }
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(Color.orange)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                    Text(hotspotWiFi.status)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .frame(
+                            maxWidth: .infinity,
+                            alignment: .leading
+                        )
+
+                    Text("密码保存在 iPhone 钥匙串中，不会通过蓝牙发送。")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                // MARK: - Shizuku 调试
+
+                Button {
+                    ble.startShizukuTest()
+                } label: {
+                    HStack {
+                        if ble.isDebugTesting {
+                            ProgressView()
+                                .tint(.white)
+                        }
+
+                        Text("连接并测试特权服务")
+                    }
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(Color.green)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                .disabled(!ble.isReady || ble.isDebugTesting)
+
+                HStack {
+                    Text("调试信息")
+                        .font(.headline)
+
+                    Spacer()
+
+                    Button("复制调试信息") {
+                        ble.copyDebugLogs()
+                    }
+                    .disabled(ble.debugLogs.isEmpty)
+                }
+
+                ScrollView {
+                    VStack(
+                        alignment: .leading,
+                        spacing: 8
+                    ) {
+                        if ble.debugLogs.isEmpty {
+                            Text("点击“连接并测试特权服务”后，调试信息将在这里显示。")
+                                .foregroundColor(.secondary)
+                        } else {
+                            ForEach(
+                                Array(ble.debugLogs.enumerated()),
+                                id: \.offset
+                            ) { _, line in
+                                Text(line)
+                                    .font(
+                                        .system(
+                                            .caption,
+                                            design: .monospaced
+                                        )
+                                    )
+                                    .frame(
+                                        maxWidth: .infinity,
+                                        alignment: .leading
+                                    )
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(10)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 230)
+                .background(
+                    Color.secondary.opacity(0.10)
+                )
+                .clipShape(
+                    RoundedRectangle(cornerRadius: 10)
+                )
+
+                Text("收到的信息：\(ble.receivedMessage)")
+                    .font(.caption)
+                    .frame(
+                        maxWidth: .infinity,
+                        alignment: .leading
+                    )
+            }
+            .padding()
         }
-        .padding()
         .onOpenURL { url in
             ble.handleIncomingURL(url)
         }
