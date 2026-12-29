@@ -1,4 +1,3 @@
-
 import SwiftUI
 import CoreBluetooth
 import UIKit
@@ -26,20 +25,98 @@ final class BLEManager: NSObject, ObservableObject,
     private var messageCharacteristic: CBCharacteristic?
     private var pendingShortcutMessage: String?
 
+    private let restorationIdentifier =
+        "com.example.BLEPhoneBridge.central"
+
     // 接收三星分段回传的原始字节
     private var debugData = Data()
+
     // 接收热点执行结果分段，按序号保存原始字节
     private var resultChunks: [Int: Data] = [:]
 
     override init() {
         super.init()
-        central = CBCentralManager(delegate: self, queue: nil)
+
+        central = CBCentralManager(
+            delegate: self,
+            queue: nil,
+            options: [
+                CBCentralManagerOptionRestoreIdentifierKey:
+                    restorationIdentifier
+            ]
+        )
+    }
+
+    // MARK: - 后台蓝牙状态恢复
+
+    func centralManager(
+        _ central: CBCentralManager,
+        willRestoreState dict: [String: Any]
+    ) {
+        guard let restoredPeripherals =
+            dict[CBCentralManagerRestoredStatePeripheralsKey]
+                as? [CBPeripheral],
+              let restoredPeripheral = restoredPeripherals.first
+        else {
+            status = "蓝牙状态已恢复，等待重新扫描"
+            return
+        }
+
+        peripheral = restoredPeripheral
+        restoredPeripheral.delegate = self
+
+        switch restoredPeripheral.state {
+        case .connected:
+            isConnected = true
+            isReady = false
+            status = "已恢复蓝牙连接，正在恢复通信服务"
+
+            restoredPeripheral.discoverServices(
+                [bleServiceUUID]
+            )
+
+        case .connecting:
+            status = "正在恢复蓝牙连接"
+
+        case .disconnected:
+            status = "正在重新连接三星"
+
+            central.connect(
+                restoredPeripheral,
+                options: nil
+            )
+
+        case .disconnecting:
+            status = "蓝牙正在断开，等待重新连接"
+
+        @unknown default:
+            status = "蓝牙状态已恢复，等待设备连接"
+        }
+    }
+
+    // MARK: - 扫描三星
+
+    private func startScanning() {
+        guard central.state == .poweredOn else {
+            return
+        }
+
+        status = "蓝牙已开启，正在扫描三星"
+
+        central.scanForPeripherals(
+            withServices: [bleServiceUUID],
+            options: nil
+        )
     }
 
     // MARK: - 调试日志
 
     private func addDebugLog(_ message: String) {
-        let time = Date().formatted(date: .omitted, time: .standard)
+        let time = Date().formatted(
+            date: .omitted,
+            time: .standard
+        )
+
         debugLogs.append("[\(time)] \(message)")
     }
 
@@ -49,7 +126,6 @@ final class BLEManager: NSObject, ObservableObject,
             return
         }
 
-        // 每次测试先清空旧日志
         debugLogs.removeAll()
         debugData.removeAll()
         isDebugTesting = true
@@ -62,6 +138,7 @@ final class BLEManager: NSObject, ObservableObject,
 
     func copyDebugLogs() {
         let content = debugLogs.joined(separator: "\n")
+
         guard !content.isEmpty else {
             status = "目前没有可复制的调试信息"
             return
@@ -72,8 +149,13 @@ final class BLEManager: NSObject, ObservableObject,
     }
 
     private func finishDebugLog() {
-        if let text = String(data: debugData, encoding: .utf8) {
-            let lines = text.components(separatedBy: .newlines)
+        if let text = String(
+            data: debugData,
+            encoding: .utf8
+        ) {
+            let lines = text.components(
+                separatedBy: .newlines
+            )
 
             for line in lines where !line.isEmpty {
                 addDebugLog(line)
@@ -102,7 +184,10 @@ final class BLEManager: NSObject, ObservableObject,
 
         resultChunks.removeAll()
 
-        guard let message = String(data: combinedData, encoding: .utf8) else {
+        guard let message = String(
+            data: combinedData,
+            encoding: .utf8
+        ) else {
             status = "热点执行结果解码失败"
             receivedMessage = "热点执行结果解码失败"
             return
@@ -146,16 +231,26 @@ final class BLEManager: NSObject, ObservableObject,
 
     // MARK: - 蓝牙状态
 
-    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+    func centralManagerDidUpdateState(
+        _ central: CBCentralManager
+    ) {
         if central.state == .poweredOn {
-            status = "蓝牙已开启，正在扫描"
+            if let peripheral,
+               peripheral.state == .connected {
+                isConnected = true
+                isReady = false
+                status = "蓝牙已恢复，正在检查通信服务"
 
-            central.scanForPeripherals(
-                withServices: [bleServiceUUID],
-                options: nil
-            )
+                peripheral.delegate = self
+                peripheral.discoverServices(
+                    [bleServiceUUID]
+                )
+            } else {
+                startScanning()
+            }
         } else {
             status = "请开启 iPhone 蓝牙"
+            isConnected = false
             isReady = false
         }
     }
@@ -169,8 +264,9 @@ final class BLEManager: NSObject, ObservableObject,
         rssi RSSI: NSNumber
     ) {
         self.peripheral = peripheral
+        peripheral.delegate = self
 
-        status = "发现设备，正在连接"
+        status = "发现三星，正在连接"
 
         central.stopScan()
         central.connect(peripheral, options: nil)
@@ -180,13 +276,17 @@ final class BLEManager: NSObject, ObservableObject,
         _ central: CBCentralManager,
         didConnect peripheral: CBPeripheral
     ) {
+        self.peripheral = peripheral
+        peripheral.delegate = self
+
         isConnected = true
         isReady = false
 
         status = "已连接，正在查找服务"
 
-        peripheral.delegate = self
-        peripheral.discoverServices([bleServiceUUID])
+        peripheral.discoverServices(
+            [bleServiceUUID]
+        )
     }
 
     // MARK: - 查找服务
@@ -200,9 +300,9 @@ final class BLEManager: NSObject, ObservableObject,
             return
         }
 
-        guard let service = peripheral.services?.first(where: {
-            $0.uuid == bleServiceUUID
-        }) else {
+        guard let service = peripheral.services?.first(
+            where: { $0.uuid == bleServiceUUID }
+        ) else {
             status = "未找到蓝牙服务"
             return
         }
@@ -225,9 +325,11 @@ final class BLEManager: NSObject, ObservableObject,
             return
         }
 
-        guard let characteristic = service.characteristics?.first(where: {
-            $0.uuid == bleCharacteristicUUID
-        }) else {
+        guard let characteristic =
+            service.characteristics?.first(
+                where: { $0.uuid == bleCharacteristicUUID }
+            )
+        else {
             status = "未找到通信特征"
             return
         }
@@ -268,6 +370,7 @@ final class BLEManager: NSObject, ObservableObject,
         }
 
         isReady = true
+        isConnected = true
         status = "通信通道已准备好"
 
         if let message = pendingShortcutMessage {
@@ -292,7 +395,8 @@ final class BLEManager: NSObject, ObservableObject,
         }
 
         guard characteristic.properties.contains(.write) ||
-              characteristic.properties.contains(.writeWithoutResponse) else {
+              characteristic.properties.contains(.writeWithoutResponse)
+        else {
             status = "通信特征不支持写入"
             return
         }
@@ -338,10 +442,10 @@ final class BLEManager: NSObject, ObservableObject,
                 url: url,
                 resolvingAgainstBaseURL: false
               ),
-              let message = components.queryItems?.first(where: {
-                  $0.name == "text"
-              })?.value else {
-
+              let message = components.queryItems?.first(
+                where: { $0.name == "text" }
+              )?.value
+        else {
             status = "无法识别快捷指令地址"
             return
         }
@@ -366,19 +470,16 @@ final class BLEManager: NSObject, ObservableObject,
             return
         }
 
-        // 热点执行结果开始
         if data == Data("RESULT_BEGIN".utf8) {
             resultChunks.removeAll()
             return
         }
 
-        // 热点执行结果结束：全部分段收齐后再解码
         if data == Data("RESULT_END".utf8) {
             finishHotspotResult()
             return
         }
 
-        // 热点结果分段：R + 三位序号 + 冒号 + 原始字节
         if data.count >= 5 &&
             data[data.startIndex] == 0x52 &&
             data[data.startIndex + 4] == 0x3A {
@@ -398,28 +499,30 @@ final class BLEManager: NSObject, ObservableObject,
             return
         }
 
-        // 原有调试信息开始
         if data == Data("DEBUG_BEGIN".utf8) {
             debugData.removeAll()
             return
         }
 
-        // 原有调试信息结束
         if data == Data("DEBUG_END".utf8) {
             finishDebugLog()
             return
         }
 
-        // 原有调试分段：D + 三位序号 + 冒号 + 内容
         if data.count >= 5 &&
             data[data.startIndex] == 0x44 &&
             data[data.startIndex + 4] == 0x3A {
 
-            debugData.append(data.subdata(in: 5..<data.count))
+            debugData.append(
+                data.subdata(in: 5..<data.count)
+            )
             return
         }
 
-        guard let message = String(data: data, encoding: .utf8) else {
+        guard let message = String(
+            data: data,
+            encoding: .utf8
+        ) else {
             return
         }
 
@@ -449,7 +552,7 @@ final class BLEManager: NSObject, ObservableObject,
         }
     }
 
-    // MARK: - 连接断开
+    // MARK: - 连接失败
 
     func centralManager(
         _ central: CBCentralManager,
@@ -458,13 +561,18 @@ final class BLEManager: NSObject, ObservableObject,
     ) {
         isConnected = false
         isReady = false
-        status = "连接失败，请重试"
+        messageCharacteristic = nil
+        status = "连接失败，正在重新扫描"
 
         if isDebugTesting {
             addDebugLog("蓝牙连接失败")
             isDebugTesting = false
         }
+
+        startScanning()
     }
+
+    // MARK: - 连接断开
 
     func centralManager(
         _ central: CBCentralManager,
@@ -474,12 +582,14 @@ final class BLEManager: NSObject, ObservableObject,
         isConnected = false
         isReady = false
         messageCharacteristic = nil
-        status = "连接已断开"
+        status = "连接已断开，正在重新扫描"
 
         if isDebugTesting {
             addDebugLog("蓝牙连接中断，测试未完成")
             isDebugTesting = false
         }
+
+        startScanning()
     }
 }
 
@@ -563,7 +673,10 @@ struct ContentView: View {
             }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(
+                    alignment: .leading,
+                    spacing: 8
+                ) {
                     if ble.debugLogs.isEmpty {
                         Text("点击“连接并测试特权服务”后，调试信息将在这里显示。")
                             .foregroundColor(.secondary)
@@ -573,7 +686,12 @@ struct ContentView: View {
                             id: \.offset
                         ) { _, line in
                             Text(line)
-                                .font(.system(.caption, design: .monospaced))
+                                .font(
+                                    .system(
+                                        .caption,
+                                        design: .monospaced
+                                    )
+                                )
                                 .frame(
                                     maxWidth: .infinity,
                                     alignment: .leading
@@ -586,12 +704,19 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 230)
-            .background(Color.secondary.opacity(0.10))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .background(
+                Color.secondary.opacity(0.10)
+            )
+            .clipShape(
+                RoundedRectangle(cornerRadius: 10)
+            )
 
             Text("收到的信息：\(ble.receivedMessage)")
                 .font(.caption)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(
+                    maxWidth: .infinity,
+                    alignment: .leading
+                )
 
             Spacer(minLength: 0)
         }
