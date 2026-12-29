@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreBluetooth
 import UIKit
+import Network
 
 let bleServiceUUID = CBUUID(
     string: "7B2E0001-6A4D-4C8F-9B21-1234567890AB"
@@ -9,6 +10,37 @@ let bleServiceUUID = CBUUID(
 let bleCharacteristicUUID = CBUUID(
     string: "7B2E0002-6A4D-4C8F-9B21-1234567890AB"
 )
+
+// MARK: - iPhone Wi-Fi 状态监测
+
+final class WiFiStatusMonitor: ObservableObject {
+
+    @Published var status = "正在检测 Wi-Fi"
+
+    private let monitor = NWPathMonitor()
+    private let queue = DispatchQueue(
+        label: "com.example.BLEPhoneBridge.WiFiMonitor"
+    )
+
+    init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                if path.status == .satisfied &&
+                    path.usesInterfaceType(.wifi) {
+                    self?.status = "Wi-Fi 已连接"
+                } else {
+                    self?.status = "Wi-Fi 未连接"
+                }
+            }
+        }
+
+        monitor.start(queue: queue)
+    }
+
+    deinit {
+        monitor.cancel()
+    }
+}
 
 final class BLEManager: NSObject, ObservableObject,
     CBCentralManagerDelegate, CBPeripheralDelegate {
@@ -19,6 +51,7 @@ final class BLEManager: NSObject, ObservableObject,
     @Published var isReady = false
     @Published var debugLogs: [String] = []
     @Published var isDebugTesting = false
+    @Published var samsungHotspotStatus = "尚未查询三星热点状态"
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -156,6 +189,14 @@ final class BLEManager: NSObject, ObservableObject,
             let lines = text.components(
                 separatedBy: .newlines
             )
+
+            if let hotspotLine = lines.first(
+                where: { $0.hasPrefix("移动热点状态：") }
+            ) {
+                samsungHotspotStatus = String(
+                    hotspotLine.dropFirst("移动热点状态：".count)
+                )
+            }
 
             for line in lines where !line.isEmpty {
                 addDebugLog(line)
@@ -598,6 +639,7 @@ final class BLEManager: NSObject, ObservableObject,
 struct ContentView: View {
 
     @StateObject private var ble = BLEManager()
+    @StateObject private var wifiMonitor = WiFiStatusMonitor()
 
     @State private var messageText = ""
 
@@ -621,6 +663,23 @@ struct ContentView: View {
                 .foregroundColor(
                     ble.isConnected ? .green : .secondary
                 )
+
+                Text("iPhone Wi-Fi：\(wifiMonitor.status)")
+                    .font(.subheadline)
+
+                Text("三星热点：\(ble.samsungHotspotStatus)")
+                    .font(.subheadline)
+
+                Button("查询三星热点状态") {
+                    ble.sendMessage("GET_STATUS")
+                }
+                .font(.headline)
+                .padding()
+                .frame(maxWidth: .infinity)
+                .background(Color.orange)
+                .foregroundColor(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .disabled(!ble.isReady)
 
                 TextField(
                     "请输入要发送的文字",
