@@ -153,7 +153,7 @@ final class BLEManager: NSObject, ObservableObject,
         debugLogs.append("[\(time)] \(message)")
     }
 
-    func startShizukuTest() {
+    func startDeviceDiagnostics() {
         guard isReady else {
             status = "蓝牙通信尚未准备好，请等待三星连接"
             return
@@ -163,10 +163,10 @@ final class BLEManager: NSObject, ObservableObject,
         debugData.removeAll()
         isDebugTesting = true
 
-        addDebugLog("开始连接并测试三星 Shizuku 特权服务")
-        addDebugLog("正在向三星发送测试请求……")
+        addDebugLog("开始检测三星手机设备状态")
+        addDebugLog("正在向三星发送设备检测请求……")
 
-        sendMessage("DEBUG_SHIZUKU_TEST")
+        sendMessage("DEVICE_DIAGNOSTICS")
     }
 
     func copyDebugLogs() {
@@ -207,7 +207,7 @@ final class BLEManager: NSObject, ObservableObject,
 
         debugData.removeAll()
         isDebugTesting = false
-        status = "三星特权服务测试信息接收完毕"
+        status = "三星设备检测信息接收完毕"
     }
 
     // MARK: - 组装热点执行结果
@@ -574,9 +574,9 @@ final class BLEManager: NSObject, ObservableObject,
 
             receivedMessage = originalMessage
 
-            if originalMessage == "DEBUG_SHIZUKU_TEST" {
-                addDebugLog("三星已收到测试请求")
-                status = "三星已收到测试请求，等待检测结果"
+            if originalMessage == "DEVICE_DIAGNOSTICS" {
+                addDebugLog("三星已收到设备检测请求")
+                status = "三星已收到设备检测请求，等待检测结果"
             } else {
                 status = "三星已收到指令：\(originalMessage)"
             }
@@ -670,16 +670,24 @@ struct ContentView: View {
                 Text("三星热点：\(ble.samsungHotspotStatus)")
                     .font(.subheadline)
 
-                Button("查询三星热点状态") {
-                    ble.sendMessage("GET_STATUS")
+                Button {
+                    ble.startDeviceDiagnostics()
+                } label: {
+                    HStack {
+                        if ble.isDebugTesting {
+                            ProgressView()
+                                .tint(.white)
+                        }
+                        Text("设备检测")
+                    }
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(Color.orange)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
-                .font(.headline)
-                .padding()
-                .frame(maxWidth: .infinity)
-                .background(Color.orange)
-                .foregroundColor(.white)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .disabled(!ble.isReady)
+                .disabled(!ble.isReady || ble.isDebugTesting)
 
                 TextField(
                     "请输入要发送的文字",
@@ -701,28 +709,6 @@ struct ContentView: View {
 
                 Divider()
 
-                // MARK: - Shizuku 调试
-
-                Button {
-                    ble.startShizukuTest()
-                } label: {
-                    HStack {
-                        if ble.isDebugTesting {
-                            ProgressView()
-                                .tint(.white)
-                        }
-
-                        Text("连接并测试特权服务")
-                    }
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding()
-                    .background(Color.green)
-                    .foregroundColor(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
-                .disabled(!ble.isReady || ble.isDebugTesting)
-
                 HStack {
                     Text("调试信息")
                         .font(.headline)
@@ -741,7 +727,7 @@ struct ContentView: View {
                         spacing: 8
                     ) {
                         if ble.debugLogs.isEmpty {
-                            Text("点击“连接并测试特权服务”后，调试信息将在这里显示。")
+                            Text("点击“设备检测”后，检测信息将在这里显示。")
                                 .foregroundColor(.secondary)
                         } else {
                             ForEach(
