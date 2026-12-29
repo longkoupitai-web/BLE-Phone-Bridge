@@ -598,7 +598,6 @@ final class BLEManager: NSObject, ObservableObject,
 struct ContentView: View {
 
     @StateObject private var ble = BLEManager()
-    @StateObject private var hotspotWiFi = HotspotWiFiManager()
 
     @State private var messageText = ""
 
@@ -640,64 +639,6 @@ struct ContentView: View {
                 .foregroundColor(.white)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .disabled(!ble.isReady || messageText.isEmpty)
-
-                Divider()
-
-                // MARK: - 三星热点配置
-
-                VStack(alignment: .leading, spacing: 12) {
-
-                    Text("三星热点配置")
-                        .font(.headline)
-
-                    TextField(
-                        "三星热点名称（SSID）",
-                        text: $hotspotWiFi.ssid
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-
-                    SecureField(
-                        "三星热点密码",
-                        text: $hotspotWiFi.password
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-
-                    Button("保存热点配置") {
-                        hotspotWiFi.saveConfiguration()
-                    }
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding()
-                    .background(Color.blue)
-                    .foregroundColor(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-
-                    Button("测试连接三星热点") {
-                        hotspotWiFi.connectToSavedNetwork()
-                    }
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding()
-                    .background(Color.orange)
-                    .foregroundColor(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-
-                    Text(hotspotWiFi.status)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .frame(
-                            maxWidth: .infinity,
-                            alignment: .leading
-                        )
-
-                    Text("密码保存在 iPhone 钥匙串中，不会通过蓝牙发送。")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
 
                 Divider()
 
