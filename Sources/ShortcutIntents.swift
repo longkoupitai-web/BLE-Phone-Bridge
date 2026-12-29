@@ -67,30 +67,32 @@ struct DiagnoseSamsungDeviceIntent: AppIntent {
 @available(iOS 16.0, *)
 struct BLEPhoneBridgeShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(
-            intent: EnableSamsungHotspotIntent(),
-            phrases: [
-                "用\(.applicationName)开启三星热点"
-            ],
-            shortTitle: "开启热点",
-            systemImageName: "wifi"
-        )
-        AppShortcut(
-            intent: DisableSamsungHotspotIntent(),
-            phrases: [
-                "用\(.applicationName)关闭三星热点"
-            ],
-            shortTitle: "关闭热点",
-            systemImageName: "wifi.slash"
-        )
-        AppShortcut(
-            intent: DiagnoseSamsungDeviceIntent(),
-            phrases: [
-                "用\(.applicationName)检测三星设备"
-            ],
-            shortTitle: "设备检测",
-            systemImageName: "iphone.gen3.radiowaves.left.and.right"
-        )
+        [
+            AppShortcut(
+                intent: EnableSamsungHotspotIntent(),
+                phrases: [
+                    "用\(.applicationName)开启三星热点"
+                ],
+                shortTitle: "开启热点",
+                systemImageName: "wifi"
+            ),
+            AppShortcut(
+                intent: DisableSamsungHotspotIntent(),
+                phrases: [
+                    "用\(.applicationName)关闭三星热点"
+                ],
+                shortTitle: "关闭热点",
+                systemImageName: "wifi.slash"
+            ),
+            AppShortcut(
+                intent: DiagnoseSamsungDeviceIntent(),
+                phrases: [
+                    "用\(.applicationName)检测三星设备"
+                ],
+                shortTitle: "设备检测",
+                systemImageName: "iphone.gen3.radiowaves.left.and.right"
+            )
+        ]
     }
 }
 #endif
