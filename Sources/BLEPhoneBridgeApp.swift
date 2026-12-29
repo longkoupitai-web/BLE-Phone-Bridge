@@ -11,6 +11,29 @@ let bleCharacteristicUUID = CBUUID(
     string: "7B2E0002-6A4D-4C8F-9B21-1234567890AB"
 )
 
+enum ShortcutBLEError: LocalizedError {
+    case unsupportedCommand
+    case requestInProgress
+    case timedOut
+    case connectionLost
+    case bluetoothUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedCommand:
+            return "不支持的快捷指令"
+        case .requestInProgress:
+            return "已有快捷指令任务正在执行"
+        case .timedOut:
+            return "等待三星返回结果超时"
+        case .connectionLost:
+            return "蓝牙连接中断，操作未完成"
+        case .bluetoothUnavailable:
+            return "iPhone 蓝牙不可用"
+        }
+    }
+}
+
 // MARK: - iPhone Wi-Fi 状态监测
 
 final class WiFiStatusMonitor: ObservableObject {
@@ -59,6 +82,11 @@ final class BLEManager: NSObject, ObservableObject,
     private var peripheral: CBPeripheral?
     private var messageCharacteristic: CBCharacteristic?
     private var pendingShortcutMessage: String?
+    // 快捷指令异步任务
+    private var shortcutRequestContinuation:
+        CheckedContinuation<String, Error>?
+    private var shortcutExpectedCommand: String?
+    private var shortcutRequestID: UUID?
 
     private let restorationIdentifier =
         "com.example.BLEPhoneBridge.central"
@@ -171,6 +199,73 @@ final class BLEManager: NSObject, ObservableObject,
         sendMessage("DEVICE_DIAGNOSTICS")
     }
 
+    // MARK: - 快捷指令异步通信
+    func performShortcutCommand(_ command: String) async throws -> String {
+        guard [
+            "HOTSPOT_ON",
+            "HOTSPOT_OFF",
+            "DEVICE_DIAGNOSTICS"
+        ].contains(command) else {
+            throw ShortcutBLEError.unsupportedCommand
+        }
+        return try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<String, Error>) in
+            DispatchQueue.main.async {
+                guard self.shortcutRequestContinuation == nil else {
+                    continuation.resume(
+                        throwing: ShortcutBLEError.requestInProgress
+                    )
+                    return
+                }
+                let requestID = UUID()
+                self.shortcutRequestID = requestID
+                self.shortcutExpectedCommand = command
+                self.shortcutRequestContinuation = continuation
+                if self.isReady {
+                    self.sendMessage(command)
+                } else {
+                    self.pendingShortcutMessage = command
+                    self.status = "快捷指令正在等待蓝牙连接"
+                }
+                // 最长等待 30 秒
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 30
+                ) { [weak self] in
+                    guard let self,
+                          self.shortcutRequestID == requestID else {
+                        return
+                    }
+                    self.failShortcutRequest(
+                        ShortcutBLEError.timedOut
+                    )
+                }
+            }
+        }
+    }
+
+    private func completeShortcutRequest(_ result: String) {
+        guard let continuation = shortcutRequestContinuation else {
+            return
+        }
+        shortcutRequestContinuation = nil
+        shortcutExpectedCommand = nil
+        shortcutRequestID = nil
+        continuation.resume(returning: result)
+    }
+
+    private func failShortcutRequest(_ error: Error) {
+        guard let continuation = shortcutRequestContinuation else {
+            return
+        }
+        if pendingShortcutMessage == shortcutExpectedCommand {
+            pendingShortcutMessage = nil
+        }
+        shortcutRequestContinuation = nil
+        shortcutExpectedCommand = nil
+        shortcutRequestID = nil
+        continuation.resume(throwing: error)
+    }
+
     func copyDebugLogs() {
         let content = debugLogs.joined(separator: "\n")
 
@@ -184,10 +279,12 @@ final class BLEManager: NSObject, ObservableObject,
     }
 
     private func finishDebugLog() {
+        var diagnosticReport = ""
         if let text = String(
             data: debugData,
             encoding: .utf8
         ) {
+            diagnosticReport = text
             let lines = text.components(
                 separatedBy: .newlines
             )
@@ -210,6 +307,30 @@ final class BLEManager: NSObject, ObservableObject,
         debugData.removeAll()
         isDebugTesting = false
         status = "三星设备检测信息接收完毕"
+        if shortcutExpectedCommand == "DEVICE_DIAGNOSTICS" {
+            let importantKeys = [
+                "BLE 连接状态：",
+                "BLE 回传订阅：",
+                "Shizuku 运行状态：",
+                "App 授权状态：",
+                "UserService 连接状态：",
+                "UserService 绑定状态：",
+                "TetheringManager：",
+                "移动热点状态："
+            ]
+            let summaryLines = diagnosticReport
+                .components(separatedBy: .newlines)
+                .filter { line in
+                    importantKeys.contains {
+                        line.contains($0)
+                    }
+                }
+            let result = summaryLines.isEmpty
+                ? "设备检测完成，但没有提取到关键状态。"
+                : "三星设备检测完成：\n" +
+                    summaryLines.joined(separator: "\n")
+            completeShortcutRequest(result)
+        }
     }
 
     // MARK: - 组装热点执行结果
@@ -233,6 +354,7 @@ final class BLEManager: NSObject, ObservableObject,
         ) else {
             status = "热点执行结果解码失败"
             receivedMessage = "热点执行结果解码失败"
+            completeShortcutRequest("热点执行结果解码失败")
             return
         }
 
@@ -270,6 +392,11 @@ final class BLEManager: NSObject, ObservableObject,
             receivedMessage = message
             status = "收到三星热点执行结果"
         }
+
+        if let expectedCommand = shortcutExpectedCommand,
+           message.contains("|\(expectedCommand)") {
+            completeShortcutRequest(status)
+        }
     }
 
     // MARK: - 蓝牙状态
@@ -295,6 +422,13 @@ final class BLEManager: NSObject, ObservableObject,
             status = "请开启 iPhone 蓝牙"
             isConnected = false
             isReady = false
+            if central.state == .poweredOff ||
+                central.state == .unauthorized ||
+                central.state == .unsupported {
+                failShortcutRequest(
+                    ShortcutBLEError.bluetoothUnavailable
+                )
+            }
         }
     }
 
@@ -403,6 +537,9 @@ final class BLEManager: NSObject, ObservableObject,
         if let error = error {
             isReady = false
             status = "开启消息回传失败：\(error.localizedDescription)"
+            failShortcutRequest(
+                ShortcutBLEError.connectionLost
+            )
             return
         }
 
@@ -605,6 +742,9 @@ final class BLEManager: NSObject, ObservableObject,
         isConnected = false
         isReady = false
         messageCharacteristic = nil
+        failShortcutRequest(
+            ShortcutBLEError.connectionLost
+        )
         status = "连接失败，正在重新扫描"
 
         if isDebugTesting {
@@ -625,6 +765,9 @@ final class BLEManager: NSObject, ObservableObject,
         isConnected = false
         isReady = false
         messageCharacteristic = nil
+        failShortcutRequest(
+            ShortcutBLEError.connectionLost
+        )
         status = "连接已断开，正在重新扫描"
 
         if isDebugTesting {
