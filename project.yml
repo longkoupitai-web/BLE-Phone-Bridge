@@ -21,6 +21,8 @@ targets:
       path: Sources/Info.plist
       properties:
         NSBluetoothAlwaysUsageDescription: "用于与附近的安卓手机进行蓝牙离线通信"
+        UIBackgroundModes:
+          - bluetooth-central
         CFBundleURLTypes:
           - CFBundleURLName: com.example.BLEPhoneBridge
             CFBundleURLSchemes:
