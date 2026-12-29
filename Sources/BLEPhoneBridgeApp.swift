@@ -368,31 +368,36 @@ final class BLEManager: NSObject, ObservableObject,
             let command = String(
                 message.dropFirst("RESULT|SUCCESS|".count)
             )
-
             receivedMessage = "执行成功：\(command)"
             status = "三星已成功执行：\(command)"
-
         } else if message.hasPrefix("RESULT|FAILED|") {
             let result = String(
                 message.dropFirst("RESULT|FAILED|".count)
             )
-
             receivedMessage = "执行失败：\(result)"
             status = "三星执行失败：\(result)"
-
         } else if message.hasPrefix("RESULT|PENDING|") {
             let result = String(
                 message.dropFirst("RESULT|PENDING|".count)
             )
-
-            receivedMessage = "执行状态待确认：\(result)"
-            status = "三星已收到操作请求，最终状态尚未确认：\(result)"
-
+            let parts = result.split(
+                separator: "|",
+                maxSplits: 1
+            ).map(String.init)
+            let command = parts.first ?? "未知命令"
+            let detail = parts.count > 1
+                ? parts[1]
+                : "最终状态尚未确认"
+            let formattedResult =
+                "执行状态待确认\n" +
+                "命令：\(command)\n" +
+                "说明：\(detail)"
+            receivedMessage = formattedResult
+            status = formattedResult
         } else {
             receivedMessage = message
             status = "收到三星热点执行结果"
         }
-
         if let expectedCommand = shortcutExpectedCommand,
            message.contains("|\(expectedCommand)") {
             completeShortcutRequest(status)
